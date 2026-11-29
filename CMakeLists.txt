@@ -48,4 +48,5 @@ if(IGUANA_BUILD_TESTS)
 
     iguana_add_test(test_core tests/test_core.cpp)
     iguana_add_test(test_reflect tests/test_reflect.cpp)
+    iguana_add_test(test_json tests/test_json.cpp)
 endif()
