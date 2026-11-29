@@ -1,0 +1,426 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+#include "iguana/pb.hpp"
+
+namespace pb_test {
+
+enum class status : int32_t { unknown = 0, ok = 1, err = 2 };
+
+struct simple_int {
+  int32_t a;
+};
+
+struct simple_str {
+  std::string b;
+};
+
+struct sub_msg {
+  int32_t x;
+  std::string y;
+  bool operator==(const sub_msg&) const = default;
+};
+
+struct all_types {
+  int32_t i32{};
+  int64_t i64{};
+  uint32_t u32{};
+  uint64_t u64{};
+  iguana::pb::sint32 s32{};
+  iguana::pb::sint64 s64{};
+  iguana::pb::fixed32 f32{};
+  iguana::pb::fixed64 f64{};
+  iguana::pb::sfixed32 sf32{};
+  iguana::pb::sfixed64 sf64{};
+  float flt{};
+  double dbl{};
+  bool flag{};
+  status st{};
+  std::string str{};
+  std::optional<int32_t> opt_i32{};
+  std::optional<sub_msg> opt_sub{};
+  std::vector<int32_t> rep_i32{};
+  std::vector<std::string> rep_str{};
+  std::vector<sub_msg> rep_sub{};
+  std::map<std::string, int32_t> mp{};
+  std::variant<std::monostate, int32_t, std::string, sub_msg> oneof_val{};
+  sub_msg nested{};
+};
+
+struct node {
+  int32_t val{};
+  std::unique_ptr<node> next{};
+};
+
+class schema_configured {
+ public:
+  schema_configured() = default;
+  schema_configured(int32_t id, int64_t ts, std::string payload,
+                    std::variant<int32_t, std::string> choice,
+                    std::string unknown = {})
+      : id_(id),
+        ts_(ts),
+        payload_(std::move(payload)),
+        choice_(std::move(choice)),
+        unknown_(std::move(unknown)) {}
+
+  int32_t id_{};
+  int64_t ts_{};
+  std::string payload_{};
+  std::variant<int32_t, std::string> choice_{};
+  std::string unknown_{};
+  int skipped_local_{777};
+};
+
+struct sparse_tags {
+  int32_t a{};
+  std::string b{};
+  int32_t c{};
+  bool operator==(const sparse_tags&) const = default;
+};
+
+struct sv_msg {
+  std::string_view text;
+};
+
+}  // namespace pb_test
+
+template <>
+struct iguana::meta_config<pb_test::schema_configured> {
+  static constexpr auto fields = std::make_tuple(
+      iguana::field<&pb_test::schema_configured::id_>(
+          iguana::alias<"id">, iguana::pb::tag<1>, iguana::pb::zigzag),
+      iguana::field<&pb_test::schema_configured::ts_>(
+          iguana::alias<"ts">, iguana::pb::tag<5>, iguana::pb::fixed),
+      iguana::field<&pb_test::schema_configured::payload_>(
+          iguana::alias<"payload">, iguana::pb::tag<10>, iguana::pb::bytes),
+      iguana::field<&pb_test::schema_configured::choice_>(
+          iguana::alias<"choice">, iguana::pb::oneof<20, 21>),
+      iguana::field<&pb_test::schema_configured::unknown_>(
+          iguana::pb::unknown_fields),
+      iguana::field<&pb_test::schema_configured::skipped_local_>(iguana::skip));
+};
+
+template <>
+struct iguana::meta_config<pb_test::sparse_tags> {
+  static constexpr auto fields = std::make_tuple(
+      iguana::field<&pb_test::sparse_tags::a>(iguana::pb::tag<1>),
+      iguana::field<&pb_test::sparse_tags::b>(iguana::pb::tag<500>),
+      iguana::field<&pb_test::sparse_tags::c>(iguana::pb::tag<100000>));
+};
+
+namespace {
+std::string bytes_of(std::initializer_list<uint8_t> list) {
+  std::string s;
+  s.reserve(list.size());
+  for (uint8_t b : list) {
+    s.push_back(static_cast<char>(b));
+  }
+  return s;
+}
+}  // namespace
+
+using namespace iguana;
+
+TEST_CASE("pb canonical wire vectors") {
+  // int32 a = 150 -> 08 96 01
+  {
+    pb_test::simple_int m{150};
+    auto bin = to_pb(m);
+    REQUIRE(bin.has_value());
+    CHECK(*bin == bytes_of({0x08, 0x96, 0x01}));
+    auto back = from_pb<pb_test::simple_int>(*bin);
+    REQUIRE(back.has_value());
+    CHECK(back->a == 150);
+  }
+  // Negative int32 = -1 -> 10-byte sign-extended varint
+  {
+    pb_test::simple_int m{-1};
+    auto bin = to_pb(m);
+    REQUIRE(bin.has_value());
+    CHECK(*bin == bytes_of({0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                            0xFF, 0xFF, 0x01}));
+    auto back = from_pb<pb_test::simple_int>(*bin);
+    REQUIRE(back.has_value());
+    CHECK(back->a == -1);
+  }
+  // string b = "testing" (tag 1) -> 0a 07 "testing"
+  {
+    pb_test::simple_str m{"testing"};
+    auto bin = to_pb(m);
+    REQUIRE(bin.has_value());
+    CHECK(*bin == bytes_of({0x0A, 0x07, 't', 'e', 's', 't', 'i', 'n', 'g'}));
+    auto back = from_pb<pb_test::simple_str>(*bin);
+    REQUIRE(back.has_value());
+    CHECK(back->b == "testing");
+  }
+  // Default values omitted in proto3
+  {
+    pb_test::simple_int m{0};
+    auto bin = to_pb(m);
+    REQUIRE(bin.has_value());
+    CHECK(bin->empty());
+  }
+}
+
+TEST_CASE("pb all types roundtrip and optional/oneof presence") {
+  pb_test::all_types src{};
+  src.i32 = -42;
+  src.i64 = -1234567890123LL;
+  src.u32 = 42u;
+  src.u64 = 9876543210ULL;
+  src.s32 = {-77};
+  src.s64 = {-8888888888LL};
+  src.f32 = {0x12345678u};
+  src.f64 = {0x0102030405060708ULL};
+  src.sf32 = {-999};
+  src.sf64 = {-123456};
+  src.flt = 1.5f;
+  src.dbl = -2.25;
+  src.flag = true;
+  src.st = pb_test::status::err;
+  src.str = "hello protobuf";
+  src.opt_i32 = 0;  // explicit presence of 0 MUST survive roundtrip!
+  src.opt_sub = pb_test::sub_msg{0, ""};  // explicit empty submessage!
+  src.rep_i32 = {1, -2, 300};
+  src.rep_str = {"alpha", "", "beta"};
+  src.rep_sub = {{1, "a"}, {0, ""}, {2, "b"}};
+  src.mp = {{"k1", 10}, {"k2", 0}, {"", 99}};
+  src.oneof_val = pb_test::sub_msg{55, "one"};
+  src.nested = {7, "nest"};
+
+  auto bin = serialize<pb::format>(src);
+  REQUIRE(bin.has_value());
+
+  auto dst = deserialize<pb::format, pb_test::all_types>(*bin);
+  REQUIRE(dst.has_value());
+  CHECK(dst->i32 == src.i32);
+  CHECK(dst->i64 == src.i64);
+  CHECK(dst->u32 == src.u32);
+  CHECK(dst->u64 == src.u64);
+  CHECK(dst->s32 == src.s32);
+  CHECK(dst->s64 == src.s64);
+  CHECK(dst->f32 == src.f32);
+  CHECK(dst->f64 == src.f64);
+  CHECK(dst->sf32 == src.sf32);
+  CHECK(dst->sf64 == src.sf64);
+  CHECK(dst->flt == src.flt);
+  CHECK(dst->dbl == src.dbl);
+  CHECK(dst->flag == src.flag);
+  CHECK(dst->st == src.st);
+  CHECK(dst->str == src.str);
+  REQUIRE(dst->opt_i32.has_value());
+  CHECK(*dst->opt_i32 == 0);
+  REQUIRE(dst->opt_sub.has_value());
+  CHECK(*dst->opt_sub == *src.opt_sub);
+  CHECK(dst->rep_i32 == src.rep_i32);
+  CHECK(dst->rep_str == src.rep_str);
+  CHECK(dst->rep_sub == src.rep_sub);
+  CHECK(dst->mp == src.mp);
+  REQUIRE(std::holds_alternative<pb_test::sub_msg>(dst->oneof_val));
+  CHECK(std::get<pb_test::sub_msg>(dst->oneof_val) ==
+        std::get<pb_test::sub_msg>(src.oneof_val));
+  CHECK(dst->nested == src.nested);
+}
+
+TEST_CASE("pb recursive unique_ptr and zero-copy string_view") {
+  pb_test::node n;
+  n.val = 1;
+  n.next = std::make_unique<pb_test::node>();
+  n.next->val = 2;
+  n.next->next = std::make_unique<pb_test::node>();
+  n.next->next->val = 3;
+
+  auto bin = to_pb(n);
+  REQUIRE(bin.has_value());
+  auto back = from_pb<pb_test::node>(*bin);
+  REQUIRE(back.has_value());
+  CHECK(back->val == 1);
+  REQUIRE(back->next != nullptr);
+  CHECK(back->next->val == 2);
+  REQUIRE(back->next->next != nullptr);
+  CHECK(back->next->next->val == 3);
+  CHECK(back->next->next->next == nullptr);
+
+  auto str_bin = to_pb(pb_test::simple_str{"zero-copy-view"});
+  REQUIRE(str_bin.has_value());
+  auto sv_res = from_pb<pb_test::sv_msg>(*str_bin);
+  REQUIRE(sv_res.has_value());
+  CHECK(sv_res->text == "zero-copy-view");
+  CHECK(sv_res->text.data() >= str_bin->data());
+  CHECK(sv_res->text.data() < str_bin->data() + str_bin->size());
+}
+
+TEST_CASE("pb wire interoperability: unpacked repeated, reversed map, merge, oneof") {
+  // Unpacked repeated int32 for field 18 in all_types (tag 18 -> 18<<3 = 0x90 0x01)
+  // Plus packed repeated in same stream -> both appended in order
+  struct rep_holder {
+    std::vector<int32_t> nums;
+  };
+  // field 1 varint (0x08): two unpacked entries [10, 20], then packed [30, 40]
+  std::string wire = bytes_of({
+      0x08, 10,              // unpacked 10
+      0x08, 20,              // unpacked 20
+      0x0A, 0x02, 30, 40     // packed [30, 40]
+  });
+  auto rep_out = from_pb<rep_holder>(wire);
+  REQUIRE(rep_out.has_value());
+  CHECK(rep_out->nums == std::vector<int32_t>{10, 20, 30, 40});
+
+  // Map with reversed field order inside entry (field 2 before field 1) and duplicate key
+  struct map_holder {
+    std::map<std::string, int32_t> m;
+  };
+  // Entry 1: field 2 (0x10) = 100, field 1 (0x0A) = 1 "a" -> len 5
+  // Entry 2: field 1 (0x0A) = 1 "a", field 2 (0x10) = 200 -> duplicate last-wins!
+  std::string map_wire = bytes_of({
+      0x0A, 0x05, 0x10, 100, 0x0A, 0x01, 'a',
+      0x0A, 0x05, 0x0A, 0x01, 'a', 0x10, 200 & 0x7F
+  });
+  // 200 varint is c8 01 -> fix entry 2 length to 6
+  map_wire = bytes_of({
+      0x0A, 0x05, 0x10, 100, 0x0A, 0x01, 'a',
+      0x0A, 0x06, 0x0A, 0x01, 'a', 0x10, 0xC8, 0x01
+  });
+  auto m_out = from_pb<map_holder>(map_wire);
+  REQUIRE(m_out.has_value());
+  REQUIRE(m_out->m.size() == 1);
+  CHECK(m_out->m["a"] == 200);
+
+  // Nested message merge across duplicate occurrences of same field
+  struct outer_merge {
+    pb_test::sub_msg sub;
+  };
+  std::string merge_wire = bytes_of({
+      0x0A, 0x02, 0x08, 42,                  // sub.x = 42
+      0x0A, 0x04, 0x12, 0x02, 'o', 'k'       // sub.y = "ok"
+  });
+  auto merged = from_pb<outer_merge>(merge_wire);
+  REQUIRE(merged.has_value());
+  CHECK(merged->sub.x == 42);
+  CHECK(merged->sub.y == "ok");
+
+  // Oneof message merge when same alt repeats, and switch when alt changes
+  struct oneof_holder {
+    std::variant<std::monostate, int32_t, pb_test::sub_msg> u;
+  };
+  // field 2 (sub_msg): x=9; then field 2 (sub_msg): y="z" -> merges!
+  std::string oo_merge = bytes_of({
+      0x12, 0x02, 0x08, 9,
+      0x12, 0x03, 0x12, 0x01, 'z'
+  });
+  auto oo_res = from_pb<oneof_holder>(oo_merge);
+  REQUIRE(oo_res.has_value());
+  REQUIRE(std::holds_alternative<pb_test::sub_msg>(oo_res->u));
+  CHECK(std::get<pb_test::sub_msg>(oo_res->u) == pb_test::sub_msg{9, "z"});
+}
+
+TEST_CASE("pb meta_config tags, zigzag/fixed, unknown_fields, sparse tags, to_proto") {
+  pb_test::schema_configured sc{-15, 0x1122334455667788LL,
+                                std::string("\x00\x01\x02", 3),
+                                std::string("hi")};
+  auto bin = to_pb(sc);
+  REQUIRE(bin.has_value());
+
+  // Append unknown field #999 (varint 42) + unknown start_group/end_group #998
+  std::string unknown_bytes = bytes_of({
+      0xB8, 0x3E, 42,              // field 999 (999<<3|0 = 7992 -> b8 3e), val=42
+      0xB3, 0x3E, 0x08, 0x01,      // field 998 start_group + inner field 1=1
+      0xB4, 0x3E                   // field 998 end_group
+  });
+  std::string with_unknown = *bin + unknown_bytes;
+
+  auto back = from_pb<pb_test::schema_configured>(with_unknown);
+  REQUIRE(back.has_value());
+  CHECK(back->id_ == -15);
+  CHECK(back->ts_ == 0x1122334455667788LL);
+  CHECK(back->payload_ == std::string("\x00\x01\x02", 3));
+  CHECK(std::get<std::string>(back->choice_) == "hi");
+  CHECK(back->skipped_local_ == 777);
+  CHECK(back->unknown_ == unknown_bytes);
+
+  // Re-serializing preserves unknown_fields verbatim!
+  auto re_ser = to_pb(*back);
+  REQUIRE(re_ser.has_value());
+  CHECK(*re_ser == with_unknown);
+
+  // Sparse tags > 256 (sorted binary search lookup in static_int_map)
+  static_assert(!decltype(pb::detail::pb_meta<pb_test::sparse_tags>::tag_map)::is_dense);
+  pb_test::sparse_tags sp{11, "bigtag", 22};
+  auto sp_bin = to_pb(sp);
+  REQUIRE(sp_bin.has_value());
+  auto sp_back = from_pb<pb_test::sparse_tags>(*sp_bin);
+  REQUIRE(sp_back.has_value());
+  CHECK(*sp_back == sp);
+
+  // to_proto schema generation
+  auto proto = pb::to_proto<pb_test::schema_configured>("MyMsg");
+  CHECK(proto.find("syntax = \"proto3\";") != std::string::npos);
+  CHECK(proto.find("message MyMsg") != std::string::npos);
+  CHECK(proto.find("sint32 id = 1;") != std::string::npos);
+  CHECK(proto.find("sfixed64 ts = 5;") != std::string::npos);
+  CHECK(proto.find("bytes payload = 10;") != std::string::npos);
+  CHECK(proto.find("oneof choice") != std::string::npos);
+  CHECK(proto.find("skipped_local") == std::string::npos);
+}
+
+TEST_CASE("pb malformed wire error handling") {
+  pb_test::simple_int m{};
+
+  // Truncated varint
+  auto e1 = from_pb(m, bytes_of({0x08, 0x80}));
+  CHECK(!e1.has_value());
+  CHECK(e1.error().code == errc::truncated_data);
+
+  // Varint overflow (> 10 bytes / > 64 bits)
+  auto e2 = from_pb(m, bytes_of({0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                 0xFF, 0xFF, 0xFF, 0xFF, 0x02}));
+  CHECK(!e2.has_value());
+  CHECK(e2.error().code == errc::varint_overflow);
+
+  // Wire type mismatch (field 1 expects varint, given length_delimited)
+  auto e3 = from_pb(m, bytes_of({0x0A, 0x01, 0x00}));
+  CHECK(!e3.has_value());
+  CHECK(e3.error().code == errc::wire_type_mismatch);
+
+  // Invalid wire type 6
+  auto e4 = from_pb(m, bytes_of({0x0E}));
+  CHECK(!e4.has_value());
+  CHECK(e4.error().code == errc::invalid_wire_type);
+
+  // Field number 0 invalid
+  auto e5 = from_pb(m, bytes_of({0x00}));
+  CHECK(!e5.has_value());
+  CHECK(e5.error().code == errc::invalid_field_number);
+
+  // Truncated length-delimited string
+  pb_test::simple_str ms{};
+  auto e6 = from_pb(ms, bytes_of({0x0A, 0x05, 'a', 'b'}));
+  CHECK(!e6.has_value());
+  CHECK(e6.error().code == errc::truncated_data);
+
+  // Invalid packed fixed length
+  struct f32_rep {
+    std::vector<pb::fixed32> vals;
+  };
+  auto e7 = from_pb<f32_rep>(bytes_of({0x0A, 0x03, 1, 2, 3}));
+  CHECK(!e7.has_value());
+  CHECK(e7.error().code == errc::invalid_packed_length);
+
+  // Max depth exceeded
+  std::string deep_wire = bytes_of({0x12, 0x04, 0x12, 0x02, 0x08, 0x01});
+  pb_test::node rn{};
+  auto e8 = from_pb(rn, deep_wire, {.max_depth = 1});
+  CHECK(!e8.has_value());
+  CHECK(e8.error().code == errc::max_depth_exceeded);
+}
