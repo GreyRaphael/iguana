@@ -1,0 +1,11 @@
+build/
+build-*/
+cmake-build-*/
+.cache/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+.DS_Store

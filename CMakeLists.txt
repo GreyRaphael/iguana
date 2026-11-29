@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.20)
+project(iguana VERSION 2.0.0 LANGUAGES CXX)
+
+option(IGUANA_BUILD_TESTS "Build iguana unit tests" ON)
+option(IGUANA_BUILD_EXAMPLES "Build iguana examples" ON)
+option(IGUANA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+add_library(iguana INTERFACE)
+add_library(iguana::iguana ALIAS iguana)
+
+target_include_directories(iguana INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_compile_features(iguana INTERFACE cxx_std_20)
+
+if(MSVC)
+    target_compile_options(iguana INTERFACE /Zc:__cplusplus /utf-8 /bigobj)
+endif()
+
+function(iguana_configure_target target)
+    target_link_libraries(${target} PRIVATE iguana::iguana)
+    set_target_properties(${target} PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /WX-)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        if(IGUANA_ENABLE_SANITIZERS)
+            target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+            target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+endfunction()
+
+if(IGUANA_BUILD_TESTS)
+    enable_testing()
+
+    function(iguana_add_test name source)
+        add_executable(${name} ${source})
+        iguana_configure_target(${name})
+        target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/doctest)
+        add_test(NAME ${name} COMMAND ${name})
+    endfunction()
+
+    iguana_add_test(test_core tests/test_core.cpp)
+endif()
