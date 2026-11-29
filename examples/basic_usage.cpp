@@ -55,6 +55,51 @@ int main() {
   }
   std::cout << "=== JSON ===\n" << *json_res << "\n\n";
 
+  // JSON5 (comments, unquoted keys, hex numbers, trailing commas)
+  std::string_view json5_input = R"({
+    // JSON5 server config
+    name: 'edge-json5',
+    port: 0x20FB, // 8443
+    tls: true,
+    tags: ['prod', 'cn-east',],
+  })";
+  auto json5_cfg = iguana::from_json5<ServerConfig>(json5_input);
+  if (!json5_cfg) {
+    std::cerr << json5_cfg.error().describe(json5_input) << '\n';
+    return 1;
+  }
+  std::cout << "=== JSON5 Decoded ===\nname=" << json5_cfg->name
+            << ", port=" << json5_cfg->port << "\n\n";
+
+  // MessagePack (Map mode & compact Array mode)
+  auto mp_map = iguana::to_msgpack(cfg);
+  auto mp_arr = iguana::to_msgpack(cfg, {.struct_as_array = true});
+  auto mp_back =
+      mp_arr.and_then([](const std::string& bin) {
+        return iguana::from_msgpack<ServerConfig>(bin,
+                                                  {.struct_as_array = true});
+      });
+  if (!mp_map || !mp_back) {
+    std::cerr << "MessagePack roundtrip failed\n";
+    return 1;
+  }
+  std::cout << "=== MessagePack ===\nmap_bytes=" << mp_map->size()
+            << ", array_bytes=" << mp_arr->size()
+            << ", decoded_name=" << mp_back->name << "\n\n";
+
+  // CBOR (RFC 8949 + deterministic canonical float shrinking)
+  auto cbor_back =
+      iguana::to_cbor(cfg, {.deterministic = true})
+          .and_then([](const std::string& bin) {
+            std::cout << "=== CBOR ===\nencoded_bytes=" << bin.size() << '\n';
+            return iguana::from_cbor<ServerConfig>(bin);
+          });
+  if (!cbor_back) {
+    std::cerr << cbor_back.error().describe() << '\n';
+    return 1;
+  }
+  std::cout << "decoded_name=" << cbor_back->name << "\n\n";
+
   // YAML
   auto yaml_res = iguana::to_yaml(cfg);
   if (!yaml_res) {

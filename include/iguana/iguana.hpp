@@ -1,5 +1,8 @@
 #pragma once
 
+#include "iguana/cbor.hpp"
 #include "iguana/json.hpp"
+#include "iguana/json5.hpp"
+#include "iguana/msgpack.hpp"
 #include "iguana/pb.hpp"
 #include "iguana/yaml.hpp"
