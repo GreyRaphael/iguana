@@ -131,6 +131,18 @@ class binary_cursor {
     return end_;
   }
 
+  [[nodiscard]] constexpr const std::byte* save() const noexcept {
+    return cur_;
+  }
+  constexpr void restore(const std::byte* pos) noexcept { cur_ = pos; }
+
+  [[nodiscard]] constexpr expected<uint8_t, error> peek_u8() const noexcept {
+    if (eof()) {
+      return make_err(errc::truncated_data, "unexpected end of binary input");
+    }
+    return std::to_integer<uint8_t>(*cur_);
+  }
+
   [[nodiscard]] constexpr expected<uint8_t, error> read_u8() noexcept {
     if (eof()) {
       return make_err(errc::truncated_data, "unexpected end of binary input");

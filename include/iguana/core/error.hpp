@@ -61,6 +61,12 @@ enum class errc : uint16_t {
   invalid_packed_length,
   unmatched_group,
   invalid_map_entry,
+
+  // JSON5 / MessagePack / CBOR errors
+  invalid_hex_number,
+  invalid_msgpack_type,
+  invalid_cbor_header,
+  invalid_cbor_break,
 };
 
 [[nodiscard]] constexpr std::string_view errc_name(errc code) noexcept {
@@ -149,6 +155,14 @@ enum class errc : uint16_t {
       return "unmatched_group";
     case errc::invalid_map_entry:
       return "invalid_map_entry";
+    case errc::invalid_hex_number:
+      return "invalid_hex_number";
+    case errc::invalid_msgpack_type:
+      return "invalid_msgpack_type";
+    case errc::invalid_cbor_header:
+      return "invalid_cbor_header";
+    case errc::invalid_cbor_break:
+      return "invalid_cbor_break";
   }
   return "unknown_error";
 }

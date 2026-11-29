@@ -26,6 +26,9 @@ inline constexpr skip_t skip{};
 struct required_t : attr_tag {};
 inline constexpr required_t required{};
 
+struct binary_t : attr_tag {};
+inline constexpr binary_t binary{};
+
 template <typename T>
 struct is_alias_attr : std::false_type {};
 
@@ -119,6 +122,7 @@ template <typename Tuple>
 
 namespace iguana {
 using refl::alias;
+using refl::binary;
 using refl::fixed_string;
 using refl::required;
 using refl::skip;

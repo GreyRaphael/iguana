@@ -185,6 +185,126 @@ inline void write_json_string(codec::string_sink& sink, std::string_view sv,
   sink.push_back('"');
 }
 
+[[nodiscard]] inline bool is_valid_json5_ident(std::string_view sv) noexcept {
+  if (sv.empty()) {
+    return false;
+  }
+  auto is_ascii_ident_start = [](unsigned char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+           c == '$';
+  };
+  auto is_ascii_ident_cont = [&](unsigned char c) noexcept {
+    return is_ascii_ident_start(c) || (c >= '0' && c <= '9');
+  };
+  const unsigned char c0 = static_cast<unsigned char>(sv[0]);
+  if (c0 < 0x80u && !is_ascii_ident_start(c0)) {
+    return false;
+  }
+  for (size_t i = 1; i < sv.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(sv[i]);
+    if (c < 0x80u && !is_ascii_ident_cont(c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline void write_json5_string(codec::string_sink& sink, std::string_view sv,
+                               char quote_char, bool escape_unicode) {
+  if (quote_char == '"') {
+    write_json_string(sink, sv, escape_unicode);
+    return;
+  }
+  sink.push_back('\'');
+  const char* p = sv.data();
+  const char* end = p + sv.size();
+  while (p < end) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c >= 0x20u && c != '\'' && c != '\\' &&
+        (!escape_unicode || c < 0x80u)) {
+      sink.push_back(static_cast<char>(c));
+      ++p;
+      continue;
+    }
+    switch (c) {
+      case '\'':
+        sink.append("\\'", 2);
+        break;
+      case '\\':
+        sink.append("\\\\", 2);
+        break;
+      case '\b':
+        sink.append("\\b", 2);
+        break;
+      case '\f':
+        sink.append("\\f", 2);
+        break;
+      case '\n':
+        sink.append("\\n", 2);
+        break;
+      case '\r':
+        sink.append("\\r", 2);
+        break;
+      case '\t':
+        sink.append("\\t", 2);
+        break;
+      default:
+        if (c < 0x20u) {
+          char esc[6] = {'\\', 'u', '0', '0', hex_digits[(c >> 4) & 0xFu],
+                         hex_digits[c & 0xFu]};
+          sink.append(esc, 6);
+        }
+        else {
+          uint32_t cp = 0;
+          size_t adv = 1;
+          if ((c & 0xE0u) == 0xC0u && p + 1 < end) {
+            cp = ((c & 0x1Fu) << 6) |
+                 (static_cast<unsigned char>(p[1]) & 0x3Fu);
+            adv = 2;
+          }
+          else if ((c & 0xF0u) == 0xE0u && p + 2 < end) {
+            cp = ((c & 0x0Fu) << 12) |
+                 ((static_cast<unsigned char>(p[1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(p[2]) & 0x3Fu);
+            adv = 3;
+          }
+          else if ((c & 0xF8u) == 0xF0u && p + 3 < end) {
+            cp = ((c & 0x07u) << 18) |
+                 ((static_cast<unsigned char>(p[1]) & 0x3Fu) << 12) |
+                 ((static_cast<unsigned char>(p[2]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(p[3]) & 0x3Fu);
+            adv = 4;
+          }
+          else {
+            cp = c;
+          }
+          auto emit_u16 = [&](uint16_t u) {
+            char esc[6] = {'\\',
+                           'u',
+                           hex_digits[(u >> 12) & 0xFu],
+                           hex_digits[(u >> 8) & 0xFu],
+                           hex_digits[(u >> 4) & 0xFu],
+                           hex_digits[u & 0xFu]};
+            sink.append(esc, 6);
+          };
+          if (cp <= 0xFFFFu) {
+            emit_u16(static_cast<uint16_t>(cp));
+          }
+          else {
+            cp -= 0x10000u;
+            emit_u16(static_cast<uint16_t>(0xD800u + (cp >> 10)));
+            emit_u16(static_cast<uint16_t>(0xDC00u + (cp & 0x3FFu)));
+          }
+          p += adv;
+          continue;
+        }
+        break;
+    }
+    ++p;
+  }
+  sink.push_back('\'');
+}
+
 consteval size_t escaped_key_len(std::string_view name) noexcept {
   size_t n = 0;
   for (unsigned char c : name) {
@@ -270,17 +390,41 @@ inline void write_indent(codec::string_sink& sink, uint32_t depth,
   sink.append_chars(static_cast<size_t>(depth) * indent_step, ' ');
 }
 
-template <typename T>
-[[nodiscard]] expected<void, error> write_json_value(
-    codec::string_sink& sink, const T& val, const write_options& opts,
-    uint32_t depth);
+template <bool IsJson5 = false, typename Format = format, typename Opts = write_options,
+          typename T = int>
+[[nodiscard]] expected<void, error> write_json_value_ex(
+    codec::string_sink& sink, const T& val, const Opts& opts, uint32_t depth);
 
-template <typename K>
-[[nodiscard]] inline expected<void, error> write_json_map_key(
-    codec::string_sink& sink, const K& key, const write_options& opts) {
+template <bool IsJson5, typename Opts>
+inline void write_string_with_opts(codec::string_sink& sink,
+                                   std::string_view sv, const Opts& opts) {
+  if constexpr (IsJson5) {
+    write_json5_string(sink, sv, opts.single_quotes ? '\'' : '"',
+                       opts.escape_unicode);
+  }
+  else {
+    write_json_string(sink, sv, opts.escape_unicode);
+  }
+}
+
+template <bool IsJson5, typename Opts>
+inline void write_key_with_opts(codec::string_sink& sink, std::string_view key,
+                                const Opts& opts) {
+  if constexpr (IsJson5) {
+    if (opts.unquoted_keys && is_valid_json5_ident(key)) {
+      sink.append(key);
+      return;
+    }
+  }
+  write_string_with_opts<IsJson5>(sink, key, opts);
+}
+
+template <bool IsJson5, typename Opts, typename K>
+[[nodiscard]] inline expected<void, error> write_json_map_key_ex(
+    codec::string_sink& sink, const K& key, const Opts& opts) {
   using U = std::remove_cvref_t<K>;
   if constexpr (string_like<U>) {
-    write_json_string(sink, std::string_view{key}, opts.escape_unicode);
+    write_key_with_opts<IsJson5>(sink, std::string_view{key}, opts);
     return {};
   }
   else if constexpr (arithmetic_type<U>) {
@@ -289,19 +433,28 @@ template <typename K>
     if (ec != std::errc{}) {
       return make_error(errc::invalid_number, 0, "failed to format map key");
     }
-    sink.push_back('"');
-    sink.append(buf, static_cast<size_t>(ptr - buf));
-    sink.push_back('"');
+    const char q = []() constexpr -> char { return '"'; }();
+    if constexpr (IsJson5) {
+      const char q5 = opts.single_quotes ? '\'' : '"';
+      sink.push_back(q5);
+      sink.append(buf, static_cast<size_t>(ptr - buf));
+      sink.push_back(q5);
+    }
+    else {
+      sink.push_back(q);
+      sink.append(buf, static_cast<size_t>(ptr - buf));
+      sink.push_back(q);
+    }
     return {};
   }
   else if constexpr (enum_type<U>) {
     if (opts.write_enum_as_string) {
       if (auto name = refl::enum_to_name(key)) {
-        write_json_string(sink, *name, opts.escape_unicode);
+        write_key_with_opts<IsJson5>(sink, *name, opts);
         return {};
       }
     }
-    return write_json_map_key(
+    return write_json_map_key_ex<IsJson5>(
         sink, static_cast<std::underlying_type_t<U>>(key), opts);
   }
   else {
@@ -310,15 +463,13 @@ template <typename K>
   }
 }
 
-template <typename T>
-[[nodiscard]] expected<void, error> write_json_value(
-    codec::string_sink& sink, const T& val, const write_options& opts,
-    uint32_t depth) {
+template <bool IsJson5, typename Format, typename Opts, typename T>
+[[nodiscard]] expected<void, error> write_json_value_ex(
+    codec::string_sink& sink, const T& val, const Opts& opts, uint32_t depth) {
   using U = std::remove_cvref_t<T>;
 
-  if constexpr (codec::has_custom_writer<U, format, codec::string_sink,
-                                         write_options>) {
-    return codec::invoke_custom_writer<format>(val, sink, opts);
+  if constexpr (codec::has_custom_writer<U, Format, codec::string_sink, Opts>) {
+    return codec::invoke_custom_writer<Format>(val, sink, opts);
   }
   else if constexpr (std::same_as<U, std::nullptr_t>) {
     sink.append("null", 4);
@@ -334,7 +485,7 @@ template <typename T>
     return {};
   }
   else if constexpr (std::same_as<U, char>) {
-    write_json_string(sink, std::string_view(&val, 1), opts.escape_unicode);
+    write_string_with_opts<IsJson5>(sink, std::string_view(&val, 1), opts);
     return {};
   }
   else if constexpr (integral_type<U>) {
@@ -348,12 +499,30 @@ template <typename T>
   }
   else if constexpr (floating_type<U>) {
     if (!std::isfinite(val)) {
-      if (opts.allow_nan_inf_as_null) {
-        sink.append("null", 4);
-        return {};
+      if constexpr (IsJson5) {
+        if (opts.allow_nan_inf) {
+          if (std::isnan(val)) {
+            sink.append("NaN", 3);
+          }
+          else if (val < 0) {
+            sink.append("-Infinity", 9);
+          }
+          else {
+            sink.append("Infinity", 8);
+          }
+          return {};
+        }
+        return make_error(errc::invalid_number, 0,
+                          "NaN and Infinity disabled in JSON5 options");
       }
-      return make_error(errc::invalid_number, 0,
-                        "NaN and Infinity are not valid JSON numbers");
+      else {
+        if (opts.allow_nan_inf_as_null) {
+          sink.append("null", 4);
+          return {};
+        }
+        return make_error(errc::invalid_number, 0,
+                          "NaN and Infinity are not valid JSON numbers");
+      }
     }
     char buf[64];
     auto [ptr, ec] = iguana::detail::to_chars(buf, buf + sizeof(buf), val);
@@ -367,15 +536,15 @@ template <typename T>
   else if constexpr (enum_type<U>) {
     if (opts.write_enum_as_string) {
       if (auto name = refl::enum_to_name(val)) {
-        write_json_string(sink, *name, opts.escape_unicode);
+        write_string_with_opts<IsJson5>(sink, *name, opts);
         return {};
       }
     }
-    return write_json_value(
+    return write_json_value_ex<IsJson5, Format>(
         sink, static_cast<std::underlying_type_t<U>>(val), opts, depth);
   }
   else if constexpr (string_like<U>) {
-    write_json_string(sink, std::string_view{val}, opts.escape_unicode);
+    write_string_with_opts<IsJson5>(sink, std::string_view{val}, opts);
     return {};
   }
   else if constexpr (optional_type<U>) {
@@ -383,14 +552,14 @@ template <typename T>
       sink.append("null", 4);
       return {};
     }
-    return write_json_value(sink, *val, opts, depth);
+    return write_json_value_ex<IsJson5, Format>(sink, *val, opts, depth);
   }
   else if constexpr (smart_ptr_type<U>) {
     if (!val) {
       sink.append("null", 4);
       return {};
     }
-    return write_json_value(sink, *val, opts, depth);
+    return write_json_value_ex<IsJson5, Format>(sink, *val, opts, depth);
   }
   else if constexpr (variant_type<U>) {
     return std::visit(
@@ -401,7 +570,7 @@ template <typename T>
             return {};
           }
           else {
-            return write_json_value(sink, alt, opts, depth);
+            return write_json_value_ex<IsJson5, Format>(sink, alt, opts, depth);
           }
         },
         val);
@@ -418,13 +587,21 @@ template <typename T>
       if (opts.pretty) {
         write_indent(sink, depth + 1, opts.indent);
       }
-      auto res = write_json_value(sink, elem, opts, depth + 1);
+      auto res = write_json_value_ex<IsJson5, Format>(sink, elem, opts,
+                                                      depth + 1);
       if (!res) {
         return res;
       }
     }
-    if (!first && opts.pretty) {
-      write_indent(sink, depth, opts.indent);
+    if (!first) {
+      if constexpr (IsJson5) {
+        if (opts.pretty && opts.trailing_commas) {
+          sink.push_back(',');
+        }
+      }
+      if (opts.pretty) {
+        write_indent(sink, depth, opts.indent);
+      }
     }
     sink.push_back(']');
     return {};
@@ -440,7 +617,7 @@ template <typename T>
       if (opts.pretty) {
         write_indent(sink, depth + 1, opts.indent);
       }
-      auto kres = write_json_map_key(sink, k, opts);
+      auto kres = write_json_map_key_ex<IsJson5>(sink, k, opts);
       if (!kres) {
         return kres;
       }
@@ -448,13 +625,21 @@ template <typename T>
       if (opts.pretty) {
         sink.push_back(' ');
       }
-      auto vres = write_json_value(sink, v, opts, depth + 1);
+      auto vres = write_json_value_ex<IsJson5, Format>(sink, v, opts,
+                                                       depth + 1);
       if (!vres) {
         return vres;
       }
     }
-    if (!first && opts.pretty) {
-      write_indent(sink, depth, opts.indent);
+    if (!first) {
+      if constexpr (IsJson5) {
+        if (opts.pretty && opts.trailing_commas) {
+          sink.push_back(',');
+        }
+      }
+      if (opts.pretty) {
+        write_indent(sink, depth, opts.indent);
+      }
     }
     sink.push_back('}');
     return {};
@@ -464,7 +649,8 @@ template <typename T>
     if (opts.pretty) {
       write_indent(sink, depth + 1, opts.indent);
     }
-    auto r1 = write_json_value(sink, val.first, opts, depth + 1);
+    auto r1 = write_json_value_ex<IsJson5, Format>(sink, val.first, opts,
+                                                   depth + 1);
     if (!r1) {
       return r1;
     }
@@ -472,9 +658,15 @@ template <typename T>
     if (opts.pretty) {
       write_indent(sink, depth + 1, opts.indent);
     }
-    auto r2 = write_json_value(sink, val.second, opts, depth + 1);
+    auto r2 = write_json_value_ex<IsJson5, Format>(sink, val.second, opts,
+                                                   depth + 1);
     if (!r2) {
       return r2;
+    }
+    if constexpr (IsJson5) {
+      if (opts.pretty && opts.trailing_commas) {
+        sink.push_back(',');
+      }
     }
     if (opts.pretty) {
       write_indent(sink, depth, opts.indent);
@@ -495,7 +687,8 @@ template <typename T>
         if (opts.pretty) {
           write_indent(sink, depth + 1, opts.indent);
         }
-        auto r = write_json_value(sink, std::get<I>(val), opts, depth + 1);
+        auto r = write_json_value_ex<IsJson5, Format>(sink, std::get<I>(val),
+                                                      opts, depth + 1);
         if (!r) {
           status = std::move(r);
           return false;
@@ -508,6 +701,11 @@ template <typename T>
       return status;
     }
     if constexpr (N > 0) {
+      if constexpr (IsJson5) {
+        if (opts.pretty && opts.trailing_commas) {
+          sink.push_back(',');
+        }
+      }
       if (opts.pretty) {
         write_indent(sink, depth, opts.indent);
       }
@@ -522,18 +720,40 @@ template <typename T>
       return {};
     }
     else if (!opts.pretty) {
-      auto status = refl::for_each_field(
-          val, [&](const auto& field, auto info) -> expected<void, error> {
-            constexpr size_t I = decltype(info)::index;
-            constexpr auto& key_arr = compact_field_key<U, I>;
-            sink.append(key_arr.data(), key_arr.size());
-            return write_json_value(sink, field, opts, depth + 1);
-          });
-      if (!status) {
-        return status;
+      if constexpr (!IsJson5) {
+        auto status = refl::for_each_field(
+            val, [&](const auto& field, auto info) -> expected<void, error> {
+              constexpr size_t I = decltype(info)::index;
+              constexpr auto& key_arr = compact_field_key<U, I>;
+              sink.append(key_arr.data(), key_arr.size());
+              return write_json_value_ex<false, Format>(sink, field, opts,
+                                                        depth + 1);
+            });
+        if (!status) {
+          return status;
+        }
+        sink.push_back('}');
+        return {};
       }
-      sink.push_back('}');
-      return {};
+      else {
+        sink.push_back('{');
+        auto status = refl::for_each_field(
+            val, [&](const auto& field, auto info) -> expected<void, error> {
+              constexpr size_t I = decltype(info)::index;
+              if constexpr (I > 0) {
+                sink.push_back(',');
+              }
+              write_key_with_opts<true>(sink, info.name, opts);
+              sink.push_back(':');
+              return write_json_value_ex<true, Format>(sink, field, opts,
+                                                       depth + 1);
+            });
+        if (!status) {
+          return status;
+        }
+        sink.push_back('}');
+        return {};
+      }
     }
     else {
       sink.push_back('{');
@@ -544,12 +764,18 @@ template <typename T>
               sink.push_back(',');
             }
             write_indent(sink, depth + 1, opts.indent);
-            write_json_string(sink, info.name, opts.escape_unicode);
+            write_key_with_opts<IsJson5>(sink, info.name, opts);
             sink.append(": ", 2);
-            return write_json_value(sink, field, opts, depth + 1);
+            return write_json_value_ex<IsJson5, Format>(sink, field, opts,
+                                                        depth + 1);
           });
       if (!status) {
         return status;
+      }
+      if constexpr (IsJson5) {
+        if (opts.trailing_commas) {
+          sink.push_back(',');
+        }
       }
       write_indent(sink, depth, opts.indent);
       sink.push_back('}');
@@ -561,6 +787,14 @@ template <typename T>
     return make_error(errc::unsupported_type, 0,
                       "type is not serializable to JSON");
   }
+}
+
+template <typename T>
+[[nodiscard]] expected<void, error> write_json_value(codec::string_sink& sink,
+                                                     const T& val,
+                                                     const write_options& opts,
+                                                     uint32_t depth) {
+  return write_json_value_ex<false, format>(sink, val, opts, depth);
 }
 
 }  // namespace iguana::json::detail

@@ -27,19 +27,65 @@
 
 namespace iguana::json::detail {
 
-[[nodiscard]] inline expected<void, error> skip_ws_and_comments(
-    codec::text_cursor& cur, const read_options& opts) noexcept {
+template <bool IsJson5 = false, typename Opts = read_options>
+[[nodiscard]] inline expected<void, error> skip_ws_and_comments_ex(
+    codec::text_cursor& cur, const Opts& opts) noexcept {
+  constexpr bool comments_enabled = IsJson5 ? true : false;
+  auto allow_comments = [&]() noexcept -> bool {
+    if constexpr (IsJson5) {
+      return true;
+    }
+    else {
+      return opts.allow_comments;
+    }
+  };
+  (void)comments_enabled;
+
   while (!cur.eof()) {
-    const char c = cur.peek();
+    const unsigned char c = static_cast<unsigned char>(cur.peek());
     if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
       cur.advance();
       continue;
     }
-    if (opts.allow_comments && c == '/') {
+    if constexpr (IsJson5) {
+      if (c == '\v' || c == '\f') {
+        cur.advance();
+        continue;
+      }
+      // U+00A0 NBSP (\xC2\xA0)
+      if (c == 0xC2u && cur.remaining() >= 2 &&
+          static_cast<unsigned char>(cur.peek(1)) == 0xA0u) {
+        cur.advance(2);
+        continue;
+      }
+      // U+2028 / U+2029 (\xE2\x80\xA8 / \xE2\x80\xA9)
+      if (c == 0xE2u && cur.remaining() >= 3 &&
+          static_cast<unsigned char>(cur.peek(1)) == 0x80u) {
+        const unsigned char b2 = static_cast<unsigned char>(cur.peek(2));
+        if (b2 == 0xA8u || b2 == 0xA9u) {
+          cur.advance(3);
+          continue;
+        }
+      }
+    }
+    if (allow_comments() && c == '/') {
       const char next = cur.peek(1);
       if (next == '/') {
         cur.advance(2);
-        while (!cur.eof() && cur.peek() != '\n') {
+        while (!cur.eof()) {
+          const unsigned char lc = static_cast<unsigned char>(cur.peek());
+          if (lc == '\n' || lc == '\r') {
+            break;
+          }
+          if constexpr (IsJson5) {
+            if (lc == 0xE2u && cur.remaining() >= 3 &&
+                static_cast<unsigned char>(cur.peek(1)) == 0x80u) {
+              const unsigned char b2 = static_cast<unsigned char>(cur.peek(2));
+              if (b2 == 0xA8u || b2 == 0xA9u) {
+                break;
+              }
+            }
+          }
           cur.advance();
         }
         continue;
@@ -68,13 +114,30 @@ namespace iguana::json::detail {
   return {};
 }
 
-// Reads a JSON string literal. If it has no escapes, returns a zero-copy view
-// over the input and leaves `scratch` untouched. Otherwise unescapes into
+[[nodiscard]] inline expected<void, error> skip_ws_and_comments(
+    codec::text_cursor& cur, const read_options& opts) noexcept {
+  return skip_ws_and_comments_ex<false>(cur, opts);
+}
+
+// Reads a JSON/JSON5 string literal. If it has no escapes, returns a zero-copy
+// view over the input and leaves `scratch` untouched. Otherwise unescapes into
 // `scratch` and returns a view into `scratch`.
+template <bool IsJson5 = false>
 [[nodiscard]] inline expected<std::pair<std::string_view, bool>, error>
-scan_json_string(codec::text_cursor& cur, std::string& scratch) {
-  if (!cur.consume('"')) {
-    return cur.make_err(errc::expected_quote, "expected '\"' for JSON string");
+scan_json_string_ex(codec::text_cursor& cur, std::string& scratch) {
+  const char quote = cur.peek();
+  if constexpr (IsJson5) {
+    if (quote != '"' && quote != '\'') {
+      return cur.make_err(errc::expected_quote,
+                          "expected '\"' or '\'' for JSON5 string");
+    }
+    cur.advance();
+  }
+  else {
+    if (!cur.consume('"')) {
+      return cur.make_err(errc::expected_quote,
+                          "expected '\"' for JSON string");
+    }
   }
   const char* run_start = cur.cur();
   bool has_escapes = false;
@@ -84,7 +147,7 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
 
   while (!cur.eof()) {
     const unsigned char c = static_cast<unsigned char>(cur.peek());
-    if (c == '"') {
+    if (static_cast<char>(c) == quote) {
       const auto tail = cur.view_from(run_start);
       cur.advance();
       if (!has_escapes) {
@@ -93,9 +156,25 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
       scratch.append(tail);
       return std::pair<std::string_view, bool>{scratch, true};
     }
-    if (c < 0x20u) {
-      return cur.make_err(errc::unescaped_control_char,
-                          "unescaped control character in JSON string");
+    if constexpr (!IsJson5) {
+      if (c < 0x20u) {
+        return cur.make_err(errc::unescaped_control_char,
+                            "unescaped control character in JSON string");
+      }
+    }
+    else {
+      if (c == '\n' || c == '\r') {
+        return cur.make_err(errc::unescaped_control_char,
+                            "unescaped newline in JSON5 string");
+      }
+      if (c == 0xE2u && cur.remaining() >= 3 &&
+          static_cast<unsigned char>(cur.peek(1)) == 0x80u) {
+        const unsigned char b2 = static_cast<unsigned char>(cur.peek(2));
+        if (b2 == 0xA8u || b2 == 0xA9u) {
+          return cur.make_err(errc::unescaped_control_char,
+                              "unescaped line separator in JSON5 string");
+        }
+      }
     }
     if (c == '\\') {
       has_escapes = true;
@@ -103,11 +182,31 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
       cur.advance();
       if (cur.eof()) {
         return cur.make_err(errc::invalid_escape,
-                            "incomplete escape sequence in JSON string");
+                            "incomplete escape sequence in string");
       }
-      const char esc = cur.peek();
+      const unsigned char esc = static_cast<unsigned char>(cur.peek());
       cur.advance();
-      switch (esc) {
+      if constexpr (IsJson5) {
+        if (esc == '\n') {
+          run_start = cur.cur();
+          continue;
+        }
+        if (esc == '\r') {
+          (void)cur.consume('\n');
+          run_start = cur.cur();
+          continue;
+        }
+        if (esc == 0xE2u && cur.remaining() >= 2 &&
+            static_cast<unsigned char>(cur.peek()) == 0x80u) {
+          const unsigned char b2 = static_cast<unsigned char>(cur.peek(1));
+          if (b2 == 0xA8u || b2 == 0xA9u) {
+            cur.advance(2);
+            run_start = cur.cur();
+            continue;
+          }
+        }
+      }
+      switch (static_cast<char>(esc)) {
         case '"':
           scratch.push_back('"');
           break;
@@ -143,7 +242,52 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
           break;
         }
         default:
-          return cur.make_err(errc::invalid_escape, "invalid JSON escape");
+          if constexpr (IsJson5) {
+            if (esc == '\'') {
+              scratch.push_back('\'');
+            }
+            else if (esc == 'v') {
+              scratch.push_back('\v');
+            }
+            else if (esc == '0') {
+              if (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+                return cur.make_err(
+                    errc::invalid_escape,
+                    "\\0 cannot be followed by a decimal digit in JSON5");
+              }
+              scratch.push_back('\0');
+            }
+            else if (esc == 'x') {
+              if (cur.remaining() < 2) {
+                return cur.make_err(errc::invalid_escape,
+                                    "incomplete \\xXX escape in JSON5");
+              }
+              const int h1 = iguana::detail::hex_digit_value(
+                  static_cast<unsigned char>(cur.peek()));
+              const int h2 = iguana::detail::hex_digit_value(
+                  static_cast<unsigned char>(cur.peek(1)));
+              if (h1 < 0 || h2 < 0) {
+                return cur.make_err(errc::invalid_escape,
+                                    "invalid hex digit in \\xXX escape");
+              }
+              cur.advance(2);
+              char ubuf[4];
+              const size_t un = iguana::detail::encode_utf8(
+                  static_cast<uint32_t>((h1 << 4) | h2), ubuf);
+              scratch.append(ubuf, un);
+            }
+            else if (esc >= '1' && esc <= '9') {
+              return cur.make_err(errc::invalid_escape,
+                                  "numeric escape not allowed in JSON5");
+            }
+            else {
+              scratch.push_back(static_cast<char>(esc));
+            }
+          }
+          else {
+            return cur.make_err(errc::invalid_escape, "invalid JSON escape");
+          }
+          break;
       }
       run_start = cur.cur();
       continue;
@@ -151,6 +295,118 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
     cur.advance();
   }
   return cur.make_err(errc::expected_quote, "unterminated JSON string");
+}
+
+[[nodiscard]] inline expected<std::pair<std::string_view, bool>, error>
+scan_json_string(codec::text_cursor& cur, std::string& scratch) {
+  return scan_json_string_ex<false>(cur, scratch);
+}
+
+[[nodiscard]] inline bool is_json5_ident_start_ascii(unsigned char c) noexcept {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+         c == '$';
+}
+
+[[nodiscard]] inline bool is_json5_ident_cont_ascii(unsigned char c) noexcept {
+  return is_json5_ident_start_ascii(c) || (c >= '0' && c <= '9');
+}
+
+[[nodiscard]] inline bool is_json5_utf8_ws_at(
+    const codec::text_cursor& cur) noexcept {
+  const unsigned char c = static_cast<unsigned char>(cur.peek());
+  if (c == 0xC2u && cur.remaining() >= 2 &&
+      static_cast<unsigned char>(cur.peek(1)) == 0xA0u) {
+    return true;
+  }
+  if (c == 0xE2u && cur.remaining() >= 3 &&
+      static_cast<unsigned char>(cur.peek(1)) == 0x80u) {
+    const unsigned char b2 = static_cast<unsigned char>(cur.peek(2));
+    return b2 == 0xA8u || b2 == 0xA9u;
+  }
+  return false;
+}
+
+template <bool IsJson5>
+[[nodiscard]] inline expected<std::pair<std::string_view, bool>, error>
+scan_json_key_ex(codec::text_cursor& cur, std::string& scratch) {
+  if constexpr (!IsJson5) {
+    return scan_json_string_ex<false>(cur, scratch);
+  }
+  else {
+    if (cur.peek() == '"' || cur.peek() == '\'') {
+      return scan_json_string_ex<true>(cur, scratch);
+    }
+    if (cur.eof()) {
+      return cur.make_err(errc::unexpected_eof, "expected JSON5 object key");
+    }
+    const char* start = cur.cur();
+    bool has_escapes = false;
+    if (!scratch.empty()) scratch.clear();
+    bool first = true;
+
+    while (!cur.eof()) {
+      const unsigned char c = static_cast<unsigned char>(cur.peek());
+      if (c == '\\') {
+        if (!has_escapes) {
+          scratch.append(cur.view_from(start));
+          has_escapes = true;
+        }
+        cur.advance();
+        if (!cur.consume('u')) {
+          return cur.make_err(
+              errc::invalid_escape,
+              "only \\uXXXX escapes are allowed in unquoted JSON5 keys");
+        }
+        const char* p = cur.cur();
+        auto ures = iguana::detail::decode_unicode_escape(
+            p, cur.end(), cur.begin(), scratch);
+        cur.set_cur(p);
+        if (!ures) {
+          return unexpected<error>(std::move(ures).error());
+        }
+        first = false;
+        continue;
+      }
+      if (c < 0x80u) {
+        const bool ok = first ? is_json5_ident_start_ascii(c)
+                              : is_json5_ident_cont_ascii(c);
+        if (!ok) {
+          break;
+        }
+        if (has_escapes) {
+          scratch.push_back(static_cast<char>(c));
+        }
+        cur.advance();
+        first = false;
+        continue;
+      }
+      if (is_json5_utf8_ws_at(cur)) {
+        break;
+      }
+      // UTF-8 multi-byte code point
+      if (has_escapes) {
+        scratch.push_back(static_cast<char>(c));
+      }
+      cur.advance();
+      while (!cur.eof() &&
+             (static_cast<unsigned char>(cur.peek()) & 0xC0u) == 0x80u) {
+        if (has_escapes) {
+          scratch.push_back(cur.peek());
+        }
+        cur.advance();
+      }
+      first = false;
+    }
+
+    if (first) {
+      return cur.make_err(errc::expected_quote,
+                          "expected quoted or identifier key in JSON5");
+    }
+    if (has_escapes) {
+      return std::pair<std::string_view, bool>{scratch, true};
+    }
+    return std::pair<std::string_view, bool>{cur.view_from(start), false};
+  }
 }
 
 [[nodiscard]] inline expected<std::string_view, error> scan_json_number_token(
@@ -208,12 +464,276 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
   return cur.view_from(start);
 }
 
-[[nodiscard]] inline expected<void, error> skip_json_value(
-    codec::text_cursor& cur, const read_options& opts, uint32_t depth) {
+template <bool IsJson5>
+[[nodiscard]] inline expected<void, error> skip_json5_number(
+    codec::text_cursor& cur) noexcept {
+  if (cur.peek() == '+' || cur.peek() == '-') {
+    cur.advance();
+    if (cur.eof()) {
+      return cur.make_err(errc::invalid_number, "expected number after sign");
+    }
+  }
+  if (cur.consume("NaN") || cur.consume("Infinity")) {
+    return {};
+  }
+  if (cur.peek() == '0' && (cur.peek(1) == 'x' || cur.peek(1) == 'X')) {
+    cur.advance(2);
+    const char* hex_start = cur.cur();
+    while (!cur.eof() &&
+           iguana::detail::hex_digit_value(
+               static_cast<unsigned char>(cur.peek())) >= 0) {
+      cur.advance();
+    }
+    if (cur.cur() == hex_start) {
+      return cur.make_err(errc::invalid_hex_number,
+                          "expected hex digits after 0x");
+    }
+    if (!cur.eof() && (cur.peek() == '.' || cur.peek() == 'p' ||
+                       cur.peek() == 'P')) {
+      return cur.make_err(errc::invalid_hex_number,
+                          "fractional or exponent hex numbers are invalid");
+    }
+    return {};
+  }
+  bool has_int_digits = false;
+  if (cur.peek() == '0') {
+    cur.advance();
+    has_int_digits = true;
+    if (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+      return cur.make_err(errc::invalid_number,
+                          "leading zeros are not allowed in JSON5 numbers");
+    }
+  }
+  else if (cur.peek() >= '1' && cur.peek() <= '9') {
+    has_int_digits = true;
+    while (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+      cur.advance();
+    }
+  }
+
+  if (!cur.eof() && cur.peek() == '.') {
+    cur.advance();
+    const char* frac_start = cur.cur();
+    while (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+      cur.advance();
+    }
+    if (!has_int_digits && cur.cur() == frac_start) {
+      return cur.make_err(errc::invalid_number, "invalid decimal literal");
+    }
+  }
+  else if (!has_int_digits) {
+    return cur.make_err(errc::invalid_number, "invalid JSON5 number");
+  }
+
+  if (!cur.eof() && (cur.peek() == 'e' || cur.peek() == 'E')) {
+    cur.advance();
+    if (!cur.eof() && (cur.peek() == '+' || cur.peek() == '-')) {
+      cur.advance();
+    }
+    if (cur.eof() || cur.peek() < '0' || cur.peek() > '9') {
+      return cur.make_err(errc::invalid_number,
+                          "expected exponent digits in JSON5 number");
+    }
+    while (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+      cur.advance();
+    }
+  }
+  return {};
+}
+
+template <bool IsJson5, arithmetic_type T>
+[[nodiscard]] inline expected<void, error> parse_json_number_ex(
+    codec::text_cursor& cur, T& val) noexcept {
+  const size_t start_off = cur.offset();
+  if constexpr (!IsJson5) {
+    auto tok = scan_json_number_token(cur);
+    if (!tok) {
+      return unexpected<error>(std::move(tok).error());
+    }
+    return iguana::detail::from_chars_exact(*tok, val, start_off);
+  }
+  else {
+    bool neg = false;
+    if (cur.peek() == '+') {
+      cur.advance();
+    }
+    else if (cur.peek() == '-') {
+      neg = true;
+      cur.advance();
+    }
+    if (cur.eof()) {
+      return make_error(errc::invalid_number, start_off,
+                        "expected number after sign");
+    }
+    if (cur.consume("NaN")) {
+      if constexpr (floating_type<T>) {
+        val = neg ? -std::numeric_limits<T>::quiet_NaN()
+                  : std::numeric_limits<T>::quiet_NaN();
+        return {};
+      }
+      else {
+        return make_error(errc::invalid_number, start_off,
+                          "NaN is not valid for integer type");
+      }
+    }
+    if (cur.consume("Infinity")) {
+      if constexpr (floating_type<T>) {
+        val = neg ? -std::numeric_limits<T>::infinity()
+                  : std::numeric_limits<T>::infinity();
+        return {};
+      }
+      else {
+        return make_error(errc::invalid_number, start_off,
+                          "Infinity is not valid for integer type");
+      }
+    }
+    if (cur.peek() == '0' && (cur.peek(1) == 'x' || cur.peek(1) == 'X')) {
+      cur.advance(2);
+      const char* hex_start = cur.cur();
+      while (!cur.eof() &&
+             iguana::detail::hex_digit_value(
+                 static_cast<unsigned char>(cur.peek())) >= 0) {
+        cur.advance();
+      }
+      const char* hex_end = cur.cur();
+      if (hex_start == hex_end) {
+        return make_error(errc::invalid_hex_number, start_off,
+                          "expected hex digits after 0x");
+      }
+      if (!cur.eof() && (cur.peek() == '.' || cur.peek() == 'p' ||
+                         cur.peek() == 'P')) {
+        return make_error(errc::invalid_hex_number, cur.offset(),
+                          "fractional or exponent hex numbers are invalid");
+      }
+      if constexpr (integral_type<T>) {
+        uint64_t uval = 0;
+        auto [ptr, ec] = std::from_chars(hex_start, hex_end, uval, 16);
+        if (ec == std::errc::result_out_of_range || ptr != hex_end) {
+          return make_error(errc::number_out_of_range, start_off,
+                            "hex integer out of range");
+        }
+        using U = std::remove_cvref_t<T>;
+        if (neg) {
+          if (uval == 0) {
+            val = static_cast<U>(0);
+            return {};
+          }
+          if constexpr (std::is_unsigned_v<U>) {
+            return make_error(errc::number_out_of_range, start_off,
+                              "negative hex integer for unsigned type");
+          }
+          else {
+            constexpr uint64_t abs_min =
+                static_cast<uint64_t>(std::numeric_limits<U>::max()) + 1ULL;
+            if (uval > abs_min) {
+              return make_error(errc::number_out_of_range, start_off,
+                                "negative hex integer out of range");
+            }
+            val = static_cast<U>(~uval + 1ULL);
+            return {};
+          }
+        }
+        else {
+          if (uval > static_cast<uint64_t>(std::numeric_limits<U>::max())) {
+            return make_error(errc::number_out_of_range, start_off,
+                              "hex integer out of range");
+          }
+          val = static_cast<U>(uval);
+          return {};
+        }
+      }
+      else {
+        uint64_t uval = 0;
+        auto [ptr, ec] = std::from_chars(hex_start, hex_end, uval, 16);
+        if (ec == std::errc{}) {
+          const auto d = static_cast<double>(uval);
+          val = static_cast<T>(neg ? -d : d);
+          return {};
+        }
+        double acc = 0.0;
+        for (const char* p = hex_start; p < hex_end; ++p) {
+          acc = acc * 16.0 +
+                static_cast<double>(iguana::detail::hex_digit_value(
+                    static_cast<unsigned char>(*p)));
+        }
+        val = static_cast<T>(neg ? -acc : acc);
+        return {};
+      }
+    }
+
+    // Decimal JSON5 number: backtrack to start_off, skip '+' if present, keep '-'
+    cur.restore(cur.begin() + start_off);
+    if (cur.peek() == '+') {
+      cur.advance();
+    }
+    const char* parse_start = cur.cur();
+    if (cur.peek() == '-') {
+      cur.advance();
+    }
+    bool has_int = false;
+    if (cur.peek() == '0') {
+      cur.advance();
+      has_int = true;
+      if (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+        return make_error(errc::invalid_number, start_off,
+                          "leading zeros are not allowed in JSON5 numbers");
+      }
+    }
+    else if (cur.peek() >= '1' && cur.peek() <= '9') {
+      has_int = true;
+      while (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+        cur.advance();
+      }
+    }
+    if (!cur.eof() && cur.peek() == '.') {
+      cur.advance();
+      const char* frac_start = cur.cur();
+      while (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+        cur.advance();
+      }
+      if (!has_int && cur.cur() == frac_start) {
+        return make_error(errc::invalid_number, start_off,
+                          "invalid decimal literal");
+      }
+    }
+    else if (!has_int) {
+      return make_error(errc::invalid_number, start_off,
+                        "invalid JSON5 number");
+    }
+    if (!cur.eof() && (cur.peek() == 'e' || cur.peek() == 'E')) {
+      cur.advance();
+      if (!cur.eof() && (cur.peek() == '+' || cur.peek() == '-')) {
+        cur.advance();
+      }
+      if (cur.eof() || cur.peek() < '0' || cur.peek() > '9') {
+        return make_error(errc::invalid_number, start_off,
+                          "expected exponent digits");
+      }
+      while (!cur.eof() && cur.peek() >= '0' && cur.peek() <= '9') {
+        cur.advance();
+      }
+    }
+    const std::string_view num_sv(
+        parse_start, static_cast<size_t>(cur.cur() - parse_start));
+    return iguana::detail::from_chars_exact(num_sv, val, start_off);
+  }
+}
+
+template <bool IsJson5 = false, typename Opts = read_options>
+[[nodiscard]] inline expected<void, error> skip_json_value_ex(
+    codec::text_cursor& cur, const Opts& opts, uint32_t depth) {
+  auto allow_trailing = [&]() noexcept -> bool {
+    if constexpr (IsJson5) {
+      return true;
+    }
+    else {
+      return opts.allow_trailing_commas;
+    }
+  };
   if (depth > opts.max_depth) {
     return cur.make_err(errc::max_depth_exceeded, "JSON nesting too deep");
   }
-  if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+  if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
     return ws;
   }
   if (cur.eof()) {
@@ -221,9 +741,9 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
   }
 
   const char ch = cur.peek();
-  if (ch == '"') {
+  if (ch == '"' || (IsJson5 && ch == '\'')) {
     std::string dummy;
-    auto res = scan_json_string(cur, dummy);
+    auto res = scan_json_string_ex<IsJson5>(cur, dummy);
     if (!res) {
       return unexpected<error>(std::move(res).error());
     }
@@ -231,7 +751,7 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
   }
   if (ch == '{') {
     cur.advance();
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
     if (cur.consume('}')) {
@@ -239,26 +759,26 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
     }
     std::string dummy;
     while (true) {
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
-      if (opts.allow_trailing_commas && cur.consume('}')) {
+      if (allow_trailing() && cur.consume('}')) {
         return {};
       }
-      auto k = scan_json_string(cur, dummy);
+      auto k = scan_json_key_ex<IsJson5>(cur, dummy);
       if (!k) {
         return unexpected<error>(std::move(k).error());
       }
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (!cur.consume(':')) {
         return cur.make_err(errc::expected_colon, "expected ':' after key");
       }
-      if (auto v = skip_json_value(cur, opts, depth + 1); !v) {
+      if (auto v = skip_json_value_ex<IsJson5>(cur, opts, depth + 1); !v) {
         return v;
       }
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (cur.consume('}')) {
@@ -271,23 +791,23 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
   }
   if (ch == '[') {
     cur.advance();
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
     if (cur.consume(']')) {
       return {};
     }
     while (true) {
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
-      if (opts.allow_trailing_commas && cur.consume(']')) {
+      if (allow_trailing() && cur.consume(']')) {
         return {};
       }
-      if (auto v = skip_json_value(cur, opts, depth + 1); !v) {
+      if (auto v = skip_json_value_ex<IsJson5>(cur, opts, depth + 1); !v) {
         return v;
       }
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (cur.consume(']')) {
@@ -316,21 +836,34 @@ scan_json_string(codec::text_cursor& cur, std::string& scratch) {
     }
     return {};
   }
-  if (ch == '-' || (ch >= '0' && ch <= '9')) {
-    auto num = scan_json_number_token(cur);
-    if (!num) {
-      return unexpected<error>(std::move(num).error());
+  if constexpr (IsJson5) {
+    if (ch == 'N' || ch == 'I' || ch == '+' || ch == '-' || ch == '.' ||
+        (ch >= '0' && ch <= '9')) {
+      return skip_json5_number<true>(cur);
     }
-    return {};
+  }
+  else {
+    if (ch == '-' || (ch >= '0' && ch <= '9')) {
+      auto num = scan_json_number_token(cur);
+      if (!num) {
+        return unexpected<error>(std::move(num).error());
+      }
+      return {};
+    }
   }
   return cur.make_err(errc::type_mismatch, "unexpected token in JSON value");
 }
 
-template <typename T>
-[[nodiscard]] expected<void, error> read_json_value(codec::text_cursor& cur,
-                                                    T& val,
-                                                    const read_options& opts,
-                                                    uint32_t depth);
+[[nodiscard]] inline expected<void, error> skip_json_value(
+    codec::text_cursor& cur, const read_options& opts, uint32_t depth) {
+  return skip_json_value_ex<false>(cur, opts, depth);
+}
+
+template <bool IsJson5 = false, typename Format = format,
+          typename Opts = read_options, typename T = int>
+[[nodiscard]] expected<void, error> read_json_value_ex(codec::text_cursor& cur,
+                                                       T& val, const Opts& opts,
+                                                       uint32_t depth);
 
 template <typename K>
 [[nodiscard]] inline expected<K, error> parse_json_map_key(
@@ -369,15 +902,22 @@ template <typename K>
   }
 }
 
-template <typename T>
-[[nodiscard]] expected<void, error> read_json_value(codec::text_cursor& cur,
-                                                    T& val,
-                                                    const read_options& opts,
-                                                    uint32_t depth) {
+template <bool IsJson5, typename Format, typename Opts, typename T>
+[[nodiscard]] expected<void, error> read_json_value_ex(codec::text_cursor& cur,
+                                                       T& val, const Opts& opts,
+                                                       uint32_t depth) {
+  auto allow_trailing = [&]() noexcept -> bool {
+    if constexpr (IsJson5) {
+      return true;
+    }
+    else {
+      return opts.allow_trailing_commas;
+    }
+  };
   if (depth > opts.max_depth) {
     return cur.make_err(errc::max_depth_exceeded, "JSON nesting too deep");
   }
-  if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+  if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
     return ws;
   }
   if (cur.eof()) {
@@ -386,9 +926,8 @@ template <typename T>
 
   using U = std::remove_cvref_t<T>;
 
-  if constexpr (codec::has_custom_reader<U, format, codec::text_cursor,
-                                         read_options>) {
-    return codec::invoke_custom_reader<format>(val, cur, opts);
+  if constexpr (codec::has_custom_reader<U, Format, codec::text_cursor, Opts>) {
+    return codec::invoke_custom_reader<Format>(val, cur, opts);
   }
   else if constexpr (bool_type<U>) {
     if (cur.consume("true")) {
@@ -403,7 +942,7 @@ template <typename T>
   }
   else if constexpr (std::same_as<U, char>) {
     std::string buf;
-    auto s = scan_json_string(cur, buf);
+    auto s = scan_json_string_ex<IsJson5>(cur, buf);
     if (!s) {
       return unexpected<error>(std::move(s).error());
     }
@@ -415,18 +954,13 @@ template <typename T>
     return {};
   }
   else if constexpr (arithmetic_type<U>) {
-    const size_t start_off = cur.offset();
-    auto tok = scan_json_number_token(cur);
-    if (!tok) {
-      return unexpected<error>(std::move(tok).error());
-    }
-    return iguana::detail::from_chars_exact(*tok, val, start_off);
+    return parse_json_number_ex<IsJson5>(cur, val);
   }
   else if constexpr (enum_type<U>) {
-    if (cur.peek() == '"') {
+    if (cur.peek() == '"' || (IsJson5 && cur.peek() == '\'')) {
       const size_t start_off = cur.offset();
       std::string buf;
-      auto s = scan_json_string(cur, buf);
+      auto s = scan_json_string_ex<IsJson5>(cur, buf);
       if (!s) {
         return unexpected<error>(std::move(s).error());
       }
@@ -439,7 +973,7 @@ template <typename T>
       return {};
     }
     std::underlying_type_t<U> raw{};
-    auto res = read_json_value(cur, raw, opts, depth);
+    auto res = read_json_value_ex<IsJson5, Format>(cur, raw, opts, depth);
     if (!res) {
       return res;
     }
@@ -448,7 +982,7 @@ template <typename T>
   }
   else if constexpr (string_type<U>) {
     std::string buf;
-    auto s = scan_json_string(cur, buf);
+    auto s = scan_json_string_ex<IsJson5>(cur, buf);
     if (!s) {
       return unexpected<error>(std::move(s).error());
     }
@@ -463,7 +997,7 @@ template <typename T>
   else if constexpr (string_view_type<U>) {
     const size_t start_off = cur.offset();
     std::string dummy;
-    auto s = scan_json_string(cur, dummy);
+    auto s = scan_json_string_ex<IsJson5>(cur, dummy);
     if (!s) {
       return unexpected<error>(std::move(s).error());
     }
@@ -483,7 +1017,7 @@ template <typename T>
     if (!val.has_value()) {
       val.emplace();
     }
-    return read_json_value(cur, *val, opts, depth);
+    return read_json_value_ex<IsJson5, Format>(cur, *val, opts, depth);
   }
   else if constexpr (unique_ptr_type<U>) {
     if (cur.consume("null")) {
@@ -493,7 +1027,7 @@ template <typename T>
     if (!val) {
       val = std::make_unique<typename U::element_type>();
     }
-    return read_json_value(cur, *val, opts, depth);
+    return read_json_value_ex<IsJson5, Format>(cur, *val, opts, depth);
   }
   else if constexpr (shared_ptr_type<U>) {
     if (cur.consume("null")) {
@@ -503,7 +1037,7 @@ template <typename T>
     if (!val) {
       val = std::make_shared<typename U::element_type>();
     }
-    return read_json_value(cur, *val, opts, depth);
+    return read_json_value_ex<IsJson5, Format>(cur, *val, opts, depth);
   }
   else if constexpr (variant_type<U>) {
     const char* saved = cur.save();
@@ -527,7 +1061,8 @@ template <typename T>
         }
         else {
           alt_t candidate{};
-          if (read_json_value(cur, candidate, opts, depth).has_value()) {
+          if (read_json_value_ex<IsJson5, Format>(cur, candidate, opts, depth)
+                  .has_value()) {
             val.template emplace<I>(std::move(candidate));
             matched = true;
             return true;
@@ -550,25 +1085,27 @@ template <typename T>
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
     val.clear();
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
     if (cur.consume(']')) {
       return {};
     }
     while (true) {
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
-      if (opts.allow_trailing_commas && cur.consume(']')) {
+      if (allow_trailing() && cur.consume(']')) {
         return {};
       }
       typename U::value_type item{};
-      if (auto r = read_json_value(cur, item, opts, depth + 1); !r) {
+      if (auto r = read_json_value_ex<IsJson5, Format>(cur, item, opts,
+                                                       depth + 1);
+          !r) {
         return r;
       }
       val.push_back(std::move(item));
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (cur.consume(']')) {
@@ -584,25 +1121,27 @@ template <typename T>
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
     val.clear();
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
     if (cur.consume(']')) {
       return {};
     }
     while (true) {
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
-      if (opts.allow_trailing_commas && cur.consume(']')) {
+      if (allow_trailing() && cur.consume(']')) {
         return {};
       }
       typename U::value_type item{};
-      if (auto r = read_json_value(cur, item, opts, depth + 1); !r) {
+      if (auto r = read_json_value_ex<IsJson5, Format>(cur, item, opts,
+                                                       depth + 1);
+          !r) {
         return r;
       }
       val.insert(std::move(item));
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (cur.consume(']')) {
@@ -617,28 +1156,30 @@ template <typename T>
     if (!cur.consume('[')) {
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
     const size_t cap = std::size(val);
     size_t idx = 0;
     if (!cur.consume(']')) {
       while (true) {
-        if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
           return ws;
         }
-        if (opts.allow_trailing_commas && cur.consume(']')) {
+        if (allow_trailing() && cur.consume(']')) {
           break;
         }
         if (idx >= cap) {
           return cur.make_err(errc::type_mismatch,
                               "JSON array exceeds fixed array capacity");
         }
-        if (auto r = read_json_value(cur, val[idx], opts, depth + 1); !r) {
+        if (auto r = read_json_value_ex<IsJson5, Format>(cur, val[idx], opts,
+                                                         depth + 1);
+            !r) {
           return r;
         }
         ++idx;
-        if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
           return ws;
         }
         if (cur.consume(']')) {
@@ -660,7 +1201,7 @@ template <typename T>
       return cur.make_err(errc::expected_object_open, "expected '{'");
     }
     val.clear();
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
     if (cur.consume('}')) {
@@ -670,14 +1211,14 @@ template <typename T>
     using mapped_t = typename U::mapped_type;
     std::string key_scratch;
     while (true) {
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
-      if (opts.allow_trailing_commas && cur.consume('}')) {
+      if (allow_trailing() && cur.consume('}')) {
         return {};
       }
       const size_t key_off = cur.offset();
-      auto kscan = scan_json_string(cur, key_scratch);
+      auto kscan = scan_json_key_ex<IsJson5>(cur, key_scratch);
       if (!kscan) {
         return unexpected<error>(std::move(kscan).error());
       }
@@ -692,18 +1233,20 @@ template <typename T>
       if (!parsed_key) {
         return unexpected<error>(std::move(parsed_key).error());
       }
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (!cur.consume(':')) {
         return cur.make_err(errc::expected_colon, "expected ':' after map key");
       }
       mapped_t mapped{};
-      if (auto vr = read_json_value(cur, mapped, opts, depth + 1); !vr) {
+      if (auto vr = read_json_value_ex<IsJson5, Format>(cur, mapped, opts,
+                                                        depth + 1);
+          !vr) {
         return vr;
       }
       val.insert_or_assign(std::move(*parsed_key), std::move(mapped));
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (cur.consume('}')) {
@@ -718,24 +1261,28 @@ template <typename T>
     if (!cur.consume('[')) {
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
-    if (auto r1 = read_json_value(cur, val.first, opts, depth + 1); !r1) {
+    if (auto r1 = read_json_value_ex<IsJson5, Format>(cur, val.first, opts,
+                                                      depth + 1);
+        !r1) {
       return r1;
     }
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
     if (!cur.consume(',')) {
       return cur.make_err(errc::expected_comma, "expected ',' in pair");
     }
-    if (auto r2 = read_json_value(cur, val.second, opts, depth + 1); !r2) {
+    if (auto r2 = read_json_value_ex<IsJson5, Format>(cur, val.second, opts,
+                                                      depth + 1);
+        !r2) {
       return r2;
     }
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
-    if (opts.allow_trailing_commas) {
+    if (allow_trailing()) {
       (void)cur.consume(',');
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
     }
@@ -750,7 +1297,7 @@ template <typename T>
     }
     constexpr size_t N = std::tuple_size_v<U>;
     if constexpr (N == 0) {
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
       if (!cur.consume(']')) {
@@ -764,7 +1311,7 @@ template <typename T>
         auto step = [&](auto idx_c) -> bool {
           constexpr size_t I = decltype(idx_c)::value;
           if constexpr (I > 0) {
-            if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+            if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
               status = std::move(ws);
               return false;
             }
@@ -774,7 +1321,8 @@ template <typename T>
               return false;
             }
           }
-          auto r = read_json_value(cur, std::get<I>(val), opts, depth + 1);
+          auto r = read_json_value_ex<IsJson5, Format>(cur, std::get<I>(val),
+                                                       opts, depth + 1);
           if (!r) {
             status = std::move(r);
             return false;
@@ -786,12 +1334,12 @@ template <typename T>
       if (!status) {
         return status;
       }
-      if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
         return ws;
       }
-      if (opts.allow_trailing_commas) {
+      if (allow_trailing()) {
         (void)cur.consume(',');
-        if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
           return ws;
         }
       }
@@ -805,7 +1353,7 @@ template <typename T>
     if (!cur.consume('{')) {
       return cur.make_err(errc::expected_object_open, "expected '{'");
     }
-    if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
       return ws;
     }
 
@@ -822,18 +1370,18 @@ template <typename T>
       std::string key_scratch;
       size_t hint_idx = 0;
       while (true) {
-        if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
           return ws;
         }
-        if (opts.allow_trailing_commas && cur.consume('}')) {
+        if (allow_trailing() && cur.consume('}')) {
           break;
         }
         const size_t key_off = cur.offset();
-        auto kscan = scan_json_string(cur, key_scratch);
+        auto kscan = scan_json_key_ex<IsJson5>(cur, key_scratch);
         if (!kscan) {
           return unexpected<error>(std::move(kscan).error());
         }
-        if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
           return ws;
         }
         if (!cur.consume(':')) {
@@ -845,7 +1393,8 @@ template <typename T>
             return make_error(errc::unknown_field, key_off,
                               "unknown field in JSON object");
           }
-          if (auto sk = skip_json_value(cur, opts, depth + 1); !sk) {
+          if (auto sk = skip_json_value_ex<IsJson5>(cur, opts, depth + 1);
+              !sk) {
             return sk;
           }
         }
@@ -856,7 +1405,8 @@ template <typename T>
                 if constexpr (has_req) {
                   seen[decltype(info)::index] = true;
                 }
-                return read_json_value(cur, field, opts, depth + 1);
+                return read_json_value_ex<IsJson5, Format>(cur, field, opts,
+                                                           depth + 1);
               });
           if (!dr) {
             return unexpected<error>(std::move(dr).error());
@@ -866,13 +1416,14 @@ template <typename T>
               return make_error(errc::unknown_field, key_off,
                                 "unknown field in JSON object");
             }
-            if (auto sk = skip_json_value(cur, opts, depth + 1); !sk) {
+            if (auto sk = skip_json_value_ex<IsJson5>(cur, opts, depth + 1);
+                !sk) {
               return sk;
             }
           }
         }
 
-        if (auto ws = skip_ws_and_comments(cur, opts); !ws) {
+        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
           return ws;
         }
         if (cur.consume('}')) {
@@ -912,6 +1463,14 @@ template <typename T>
     return cur.make_err(errc::unsupported_type,
                         "type is not deserializable from JSON");
   }
+}
+
+template <typename T>
+[[nodiscard]] expected<void, error> read_json_value(codec::text_cursor& cur,
+                                                    T& val,
+                                                    const read_options& opts,
+                                                    uint32_t depth) {
+  return read_json_value_ex<false, format>(cur, val, opts, depth);
 }
 
 }  // namespace iguana::json::detail
