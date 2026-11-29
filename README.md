@@ -1,0 +1,68 @@
+# iguana (C++20+ Header-Only)
+
+纯 C++20+、零第三方运行时依赖的 Header-Only 编译期反射与多格式序列化库，原生跨平台支持 **Linux / Windows / macOS**，当前支持 **JSON**、**YAML** 与 **Protobuf (proto3 binary wire)**。
+
+## 核心特性
+
+- **纯 C++20+ Header-Only & 零第三方依赖**：仅依赖 C++20 标准库（`<charconv>`、`<bit>`、`<concepts>`、`<ranges>` 等），不依赖 `frozen`、`fast_float`、`dragonbox` 或其他外部库。
+- **零宏无侵入反射 & 统一 IR**：
+  - 聚合体结构体开箱即用，无需任何宏或模板注册。
+  - 非聚合体、字段别名（`alias`）、跳过字段（`skip`）、必填校验（`required`）、Protobuf 标签与编码策略均通过非侵入式 `iguana::meta_config<T>` 声明。
+  - 预留 `reflect_access`（未来私有成员支持）与 `backend_cxx26`（C++26 `<meta>` P2996）扩展接口。
+- **零未定义行为（Zero-UB）**：
+  - 彻底移除 STL 私有成员 Hack、字节偏移指针算术强转以及未对齐 `reinterpret_cast`。
+  - 查找表使用纯 `consteval` 自研 `static_string_map` / `static_int_map`，分派采用编译期函数指针表。
+- **无异常核心与 C++23 风格 `expected`**：
+  - 全部 `to_*` / `from_*` 与 `serialize` / `deserialize` 返回 `iguana::expected<T, iguana::error>`（含 `and_then`、`transform`、`or_else`、`transform_error`），错误信息精确到 `offset` 并支持按需生成 `line:col` 诊断。
+- **面向未来的 Codec 抽象**：
+  - 通过 `iguana::codec::codec_traits<Format>`、`custom_codec<T, Format>`、`text_cursor`/`binary_cursor`、`string_sink`/`byte_sink` 抽象，方便后续扩展 JSON5、TOML、MsgPack、CBOR 等协议。
+
+## 编译器基线
+
+- **Linux**: GCC 11+ / Clang 15+
+- **macOS**: Apple Clang 15+（macOS SDK 支持完整 `<charconv>` 浮点转换）
+- **Windows**: MSVC 2022 17.8+（CMake INTERFACE target 自动附加 `/Zc:__cplusplus /utf-8 /bigobj`）
+
+## 快速上手
+
+```cpp
+#include "iguana/iguana.hpp"
+
+struct Config {
+  std::string name;
+  uint16_t port;
+  bool tls;
+};
+
+int main() {
+  Config cfg{"api", 8443, true};
+
+  auto json_str = iguana::to_json(cfg, {.pretty = true});
+  auto yaml_str = iguana::to_yaml(cfg);
+  auto pb_bytes = iguana::to_pb(cfg);
+
+  auto back = iguana::from_json<Config>(*json_str);
+  // 或者使用协议无关泛型接口与 monadic 链式调用：
+  auto res = iguana::serialize<iguana::pb::format>(cfg)
+                 .and_then([](const std::string& bin) {
+                   return iguana::deserialize<iguana::pb::format, Config>(bin);
+                 });
+}
+```
+
+## 构建与测试
+
+```bash
+cmake -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/basic_usage
+```
+
+开启 AddressSanitizer 与 UndefinedBehaviorSanitizer：
+
+```bash
+cmake -B build-asan -G Ninja -DIGUANA_ENABLE_SANITIZERS=ON
+cmake --build build-asan
+ctest --test-dir build-asan --output-on-failure
+```

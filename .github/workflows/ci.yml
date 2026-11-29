@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.compiler }}, sanitizers=${{ matrix.sanitizers }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: g++-14
+            cc: gcc-14
+            cxx: g++-14
+            sanitizers: "OFF"
+          - compiler: g++-14
+            cc: gcc-14
+            cxx: g++-14
+            sanitizers: "ON"
+          - compiler: clang++-18
+            cc: clang-18
+            cxx: clang++-18
+            sanitizers: "OFF"
+          - compiler: clang++-18
+            cc: clang-18
+            cxx: clang++-18
+            sanitizers: "ON"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: cmake -B build -G Ninja -DIGUANA_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/basic_usage
+
+  macos:
+    name: macOS (Apple Clang)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/basic_usage
+
+  windows:
+    name: Windows (MSVC)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          .\build\Release\basic_usage.exe
