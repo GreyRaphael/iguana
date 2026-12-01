@@ -65,7 +65,7 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] IGUANA_FORCE_INLINE expected<size_t, error> to_pb_to(
+[[nodiscard]] IGUANA_FORCE_INLINE expected<size_t, error> to_pb(
     const T& value, std::span<std::byte> output) {
   return pb::detail::write_pb_to_span(value, output);
 }

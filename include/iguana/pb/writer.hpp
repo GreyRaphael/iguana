@@ -698,6 +698,24 @@ template <typename T, typename Buffer>
   constexpr size_t flat_max = flat_msg_max_bytes<U>();
   if constexpr (flat_max > 0 && flat_max <= 256u &&
                 std::same_as<Buffer, std::string>) {
+#if defined(__cpp_lib_string_resize_and_overwrite) && \
+    __cpp_lib_string_resize_and_overwrite >= 202110L
+    const size_t old_size = out.size();
+    if (out.capacity() - old_size >= flat_max) [[likely]] {
+      out.resize_and_overwrite(
+          old_size + flat_max, [&](char* buf, size_t) noexcept {
+            auto* base = reinterpret_cast<uint8_t*>(buf + old_size);
+            pb_raw_writer writer(base);
+            struct empty_sizes {
+              uint32_t operator[](size_t) const noexcept { return 0; }
+            } unused_sizes;
+            size_t unused_idx = 0;
+            write_pb_message(value, unused_sizes, unused_idx, writer);
+            return old_size + static_cast<size_t>(writer.ptr() - base);
+          });
+      return {};
+    }
+#endif
     uint8_t stack_buf[flat_max];
     pb_raw_writer writer(stack_buf);
     struct empty_sizes {

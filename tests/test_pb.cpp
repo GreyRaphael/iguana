@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -426,7 +427,7 @@ TEST_CASE("pb malformed wire error handling") {
   CHECK(e8.error().code == errc::max_depth_exceeded);
 }
 
-TEST_CASE("pb_size, to_pb_to span, small_size_vec overflow, and packed bulk fixed") {
+TEST_CASE("pb_size, to_pb span overload, small_size_vec overflow, and packed bulk fixed") {
   struct packed_fixed_bundle {
     std::vector<double> dbls;
     std::vector<float> flts;
@@ -451,17 +452,22 @@ TEST_CASE("pb_size, to_pb_to span, small_size_vec overflow, and packed bulk fixe
   REQUIRE(to_pb(pfb, str_out).has_value());
   CHECK(str_out.size() == expected_sz);
 
+  // pb::write_options overload check alongside string& and span overloads
+  auto str_with_opts = to_pb(pfb, pb::write_options{});
+  REQUIRE(str_with_opts.has_value());
+  CHECK(*str_with_opts == str_out);
+
   // Exact fit span
   std::vector<std::byte> exact_buf(expected_sz);
-  auto wr_exact = to_pb_to(pfb, exact_buf);
+  auto wr_exact = to_pb(pfb, std::span<std::byte>(exact_buf));
   REQUIRE(wr_exact.has_value());
   CHECK(*wr_exact == expected_sz);
   CHECK(std::string_view(reinterpret_cast<const char*>(exact_buf.data()),
                          exact_buf.size()) == str_out);
 
-  // Larger span
+  // Larger span (direct container -> std::span<std::byte> conversion)
   std::vector<std::byte> large_buf(expected_sz + 32);
-  auto wr_large = to_pb_to(pfb, large_buf);
+  auto wr_large = to_pb(pfb, large_buf);
   REQUIRE(wr_large.has_value());
   CHECK(*wr_large == expected_sz);
   auto pfb_back = from_pb<packed_fixed_bundle>(
@@ -473,10 +479,34 @@ TEST_CASE("pb_size, to_pb_to span, small_size_vec overflow, and packed bulk fixe
   // Too-small span returns buffer_overflow
   if (expected_sz > 0) {
     std::vector<std::byte> small_buf(expected_sz - 1);
-    auto wr_small = to_pb_to(pfb, small_buf);
+    auto wr_small = to_pb(pfb, small_buf);
     REQUIRE(!wr_small.has_value());
     CHECK(wr_small.error().code == errc::buffer_overflow);
   }
+
+  // Flat message append + span write (covers C++23 resize_and_overwrite flat path)
+  struct flat_order_like {
+    int32_t id;
+    double price;
+    int64_t volume;
+    bool operator==(const flat_order_like&) const = default;
+  };
+  flat_order_like flat_val{123456, 99.95, 100000};
+  std::string flat_prefixed = "HDR:";
+  flat_prefixed.reserve(64);
+  REQUIRE(to_pb(flat_val, flat_prefixed).has_value());
+  CHECK(flat_prefixed.substr(0, 4) == "HDR:");
+  std::array<std::byte, 64> flat_span_buf{};
+  auto flat_span_n = to_pb(flat_val, std::span<std::byte>(flat_span_buf));
+  REQUIRE(flat_span_n.has_value());
+  CHECK(flat_prefixed.size() == 4 + *flat_span_n);
+  CHECK(std::string_view(flat_prefixed).substr(4) ==
+        std::string_view(reinterpret_cast<const char*>(flat_span_buf.data()),
+                         *flat_span_n));
+  auto flat_back = from_pb<flat_order_like>(
+      std::string_view(flat_prefixed).substr(4));
+  REQUIRE(flat_back.has_value());
+  CHECK(*flat_back == flat_val);
 
   // small_size_vec overflow (> 32 nested sub-messages) + append semantics
   struct many_nested {
