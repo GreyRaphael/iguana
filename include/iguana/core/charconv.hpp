@@ -2,15 +2,91 @@
 
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
 
 #include "iguana/core/concepts.hpp"
+#include "iguana/core/config.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
 
 namespace iguana::detail {
+
+inline constexpr char digits100[201] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+template <integral_type T>
+IGUANA_FORCE_INLINE char* fast_itoa(char* out, T value) noexcept {
+  using U = std::remove_cvref_t<T>;
+  uint64_t uv = 0;
+  if constexpr (std::is_signed_v<U>) {
+    if (value < 0) {
+      *out++ = '-';
+      uv = uint64_t{0} - static_cast<uint64_t>(static_cast<int64_t>(value));
+    }
+    else {
+      uv = static_cast<uint64_t>(value);
+    }
+  }
+  else {
+    uv = static_cast<uint64_t>(value);
+  }
+
+  if (uv < 10u) [[likely]] {
+    *out++ = static_cast<char>('0' + uv);
+    return out;
+  }
+  if (uv < 100u) {
+    std::memcpy(out, digits100 + uv * 2u, 2);
+    return out + 2;
+  }
+
+  char tmp[24];
+  char* p = tmp + 24;
+  if (uv <= 0xFFFFFFFFull) {
+    uint32_t v32 = static_cast<uint32_t>(uv);
+    while (v32 >= 100u) {
+      const uint32_t q = v32 / 100u;
+      const uint32_t r = v32 - q * 100u;
+      v32 = q;
+      p -= 2;
+      std::memcpy(p, digits100 + r * 2u, 2);
+    }
+    if (v32 >= 10u) {
+      p -= 2;
+      std::memcpy(p, digits100 + v32 * 2u, 2);
+    }
+    else {
+      *--p = static_cast<char>('0' + v32);
+    }
+  }
+  else {
+    while (uv >= 100u) {
+      const uint64_t q = uv / 100u;
+      const uint64_t r = uv - q * 100u;
+      uv = q;
+      p -= 2;
+      std::memcpy(p, digits100 + r * 2u, 2);
+    }
+    if (uv >= 10u) {
+      p -= 2;
+      std::memcpy(p, digits100 + uv * 2u, 2);
+    }
+    else {
+      *--p = static_cast<char>('0' + uv);
+    }
+  }
+  const size_t len = static_cast<size_t>((tmp + 24) - p);
+  std::memcpy(out, p, len);
+  return out + len;
+}
 
 template <arithmetic_type T>
 [[nodiscard]] inline std::to_chars_result to_chars(char* first, char* last,

@@ -1,8 +1,11 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -119,26 +122,156 @@ template <bool IsJson5 = false, typename Opts = read_options>
   return skip_ws_and_comments_ex<false>(cur, opts);
 }
 
+template <bool IsJson5 = false, typename Opts = read_options>
+[[nodiscard]] IGUANA_FORCE_INLINE bool skip_ws_fast(
+    codec::text_cursor& cur, const Opts& opts, error& err) noexcept {
+  if constexpr (!IsJson5) {
+    if (!opts.allow_comments) [[likely]] {
+      cur.skip_ascii_ws();
+      return true;
+    }
+  }
+  auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts);
+  if (!ws) [[unlikely]] {
+    err = std::move(ws).error();
+    return false;
+  }
+  return true;
+}
+
+[[nodiscard]] IGUANA_FORCE_INLINE uint64_t
+swar_json_string_stop(uint64_t word) noexcept {
+  constexpr uint64_t high_bits = 0x8080808080808080ULL;
+  constexpr uint64_t lo_mask = 0x7F7F7F7F7F7F7F7FULL;
+  constexpr uint64_t sub_20 = 0x2020202020202020ULL;
+  constexpr uint64_t ones = 0x0101010101010101ULL;
+  constexpr uint64_t quotes = 0x2222222222222222ULL;
+  constexpr uint64_t slashes = 0x5C5C5C5C5C5C5C5CULL;
+
+  const uint64_t ctrl = (((word & lo_mask) - sub_20) & ~word & high_bits);
+  const uint64_t xq = word ^ quotes;
+  const uint64_t has_q = ((xq - ones) & ~xq & high_bits);
+  const uint64_t xs = word ^ slashes;
+  const uint64_t has_s = ((xs - ones) & ~xs & high_bits);
+  return ctrl | has_q | has_s;
+}
+
 // Reads a JSON/JSON5 string literal. If it has no escapes, returns a zero-copy
 // view over the input and leaves `scratch` untouched. Otherwise unescapes into
 // `scratch` and returns a view into `scratch`.
 template <bool IsJson5 = false>
 [[nodiscard]] inline expected<std::pair<std::string_view, bool>, error>
 scan_json_string_ex(codec::text_cursor& cur, std::string& scratch) {
-  const char quote = cur.peek();
-  if constexpr (IsJson5) {
-    if (quote != '"' && quote != '\'') {
-      return cur.make_err(errc::expected_quote,
-                          "expected '\"' or '\'' for JSON5 string");
-    }
-    cur.advance();
-  }
-  else {
-    if (!cur.consume('"')) {
+  if constexpr (!IsJson5) {
+    if (!cur.consume('"')) [[unlikely]] {
       return cur.make_err(errc::expected_quote,
                           "expected '\"' for JSON string");
     }
+    const char* run_start = cur.cur();
+    const char* p = run_start;
+    const char* const end = cur.end();
+    bool has_escapes = false;
+    if (!scratch.empty()) {
+      scratch.clear();
+    }
+
+    while (true) {
+      while (static_cast<size_t>(end - p) >= 8u) {
+        uint64_t word = 0;
+        std::memcpy(&word, p, 8);
+        const uint64_t mask = swar_json_string_stop(word);
+        if (mask != 0) {
+          if constexpr (std::endian::native == std::endian::little) {
+            p += static_cast<size_t>(std::countr_zero(mask) >> 3);
+          }
+          break;
+        }
+        p += 8;
+      }
+
+      while (p < end) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if (c == '"') {
+          const std::string_view tail(
+              run_start, static_cast<size_t>(p - run_start));
+          cur.set_cur(p + 1);
+          if (!has_escapes) [[likely]] {
+            return std::pair<std::string_view, bool>{tail, false};
+          }
+          scratch.append(tail);
+          return std::pair<std::string_view, bool>{scratch, true};
+        }
+        if (c < 0x20u) [[unlikely]] {
+          cur.set_cur(p);
+          return cur.make_err(errc::unescaped_control_char,
+                              "unescaped control character in JSON string");
+        }
+        if (c == '\\') {
+          has_escapes = true;
+          scratch.append(run_start, static_cast<size_t>(p - run_start));
+          ++p;
+          if (p >= end) [[unlikely]] {
+            cur.set_cur(p);
+            return cur.make_err(errc::invalid_escape,
+                                "incomplete escape sequence in string");
+          }
+          const char esc = *p++;
+          switch (esc) {
+            case '"':
+              scratch.push_back('"');
+              break;
+            case '\\':
+              scratch.push_back('\\');
+              break;
+            case '/':
+              scratch.push_back('/');
+              break;
+            case 'b':
+              scratch.push_back('\b');
+              break;
+            case 'f':
+              scratch.push_back('\f');
+              break;
+            case 'n':
+              scratch.push_back('\n');
+              break;
+            case 'r':
+              scratch.push_back('\r');
+              break;
+            case 't':
+              scratch.push_back('\t');
+              break;
+            case 'u': {
+              auto ures = iguana::detail::decode_unicode_escape(
+                  p, end, cur.begin(), scratch);
+              if (!ures) [[unlikely]] {
+                cur.set_cur(p);
+                return unexpected<error>(std::move(ures).error());
+              }
+              break;
+            }
+            default:
+              cur.set_cur(p);
+              return cur.make_err(errc::invalid_escape, "invalid JSON escape");
+          }
+          run_start = p;
+          break;
+        }
+        ++p;
+      }
+      if (p >= end) [[unlikely]] {
+        cur.set_cur(p);
+        return cur.make_err(errc::expected_quote, "unterminated JSON string");
+      }
+    }
   }
+  else {
+  const char quote = cur.peek();
+  if (quote != '"' && quote != '\'') {
+    return cur.make_err(errc::expected_quote,
+                        "expected '\"' or '\'' for JSON5 string");
+  }
+  cur.advance();
   const char* run_start = cur.cur();
   bool has_escapes = false;
   if (!scratch.empty()) {
@@ -295,6 +428,7 @@ scan_json_string_ex(codec::text_cursor& cur, std::string& scratch) {
     cur.advance();
   }
   return cur.make_err(errc::expected_quote, "unterminated JSON string");
+  }
 }
 
 [[nodiscard]] inline expected<std::pair<std::string_view, bool>, error>
@@ -541,16 +675,121 @@ template <bool IsJson5>
   return {};
 }
 
+template <integral_type T>
+[[nodiscard]] inline expected<void, error> parse_json_int(
+    codec::text_cursor& cur, T& val) noexcept {
+  using U = std::remove_cvref_t<T>;
+  const size_t start_off = cur.offset();
+  const char* p = cur.cur();
+  const char* const end = cur.end();
+  if (p >= end) [[unlikely]] {
+    return cur.make_err(errc::unexpected_eof, "expected JSON number");
+  }
+
+  bool neg = false;
+  if (*p == '-') {
+    if constexpr (!std::is_signed_v<U>) {
+      return make_error(errc::invalid_number, start_off,
+                        "negative sign not allowed for unsigned integer");
+    }
+    neg = true;
+    ++p;
+    if (p >= end) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::invalid_number, "expected digit after '-'");
+    }
+  }
+
+  uint64_t limit = 0;
+  if constexpr (std::is_signed_v<U>) {
+    const uint64_t max_pos = static_cast<uint64_t>(std::numeric_limits<U>::max());
+    limit = neg ? (max_pos + 1ull) : max_pos;
+  }
+  else {
+    limit = static_cast<uint64_t>(std::numeric_limits<U>::max());
+  }
+  const uint64_t limit_div10 = limit / 10ull;
+  const uint64_t limit_mod10 = limit % 10ull;
+
+  uint64_t acc = 0;
+  bool overflow = false;
+
+  const unsigned char c0 = static_cast<unsigned char>(*p);
+  if (c0 == '0') {
+    ++p;
+    if (p < end && static_cast<unsigned char>(*p) >= '0' &&
+        static_cast<unsigned char>(*p) <= '9') [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::invalid_number,
+                          "leading zeros are not allowed in JSON numbers");
+    }
+  }
+  else if (c0 >= '1' && c0 <= '9') [[likely]] {
+    acc = static_cast<uint64_t>(c0 - '0');
+    ++p;
+    while (p < end) {
+      const unsigned char d =
+          static_cast<unsigned char>(static_cast<unsigned char>(*p) - '0');
+      if (d > 9u) {
+        break;
+      }
+      if (acc > limit_div10 ||
+          (acc == limit_div10 && static_cast<uint64_t>(d) > limit_mod10))
+          [[unlikely]] {
+        overflow = true;
+      }
+      else {
+        acc = acc * 10ull + static_cast<uint64_t>(d);
+      }
+      ++p;
+    }
+  }
+  else {
+    cur.restore(p);
+    return cur.make_err(errc::invalid_number, "invalid JSON number");
+  }
+
+  if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) [[unlikely]] {
+    cur.restore(p);
+    return cur.make_err(errc::invalid_number,
+                        "fractional or exponent number not valid for integer");
+  }
+  if (overflow) [[unlikely]] {
+    cur.restore(p);
+    return make_error(errc::number_out_of_range, start_off,
+                      "numeric value out of range");
+  }
+
+  cur.restore(p);
+  if constexpr (std::is_signed_v<U>) {
+    if (neg) {
+      val = static_cast<U>(static_cast<int64_t>(uint64_t{0} - acc));
+    }
+    else {
+      val = static_cast<U>(acc);
+    }
+  }
+  else {
+    val = static_cast<U>(acc);
+  }
+  return {};
+}
+
 template <bool IsJson5, arithmetic_type T>
 [[nodiscard]] inline expected<void, error> parse_json_number_ex(
     codec::text_cursor& cur, T& val) noexcept {
   const size_t start_off = cur.offset();
   if constexpr (!IsJson5) {
-    auto tok = scan_json_number_token(cur);
-    if (!tok) {
-      return unexpected<error>(std::move(tok).error());
+    if constexpr (integral_type<T>) {
+      return parse_json_int(cur, val);
     }
-    return iguana::detail::from_chars_exact(*tok, val, start_off);
+    else {
+      auto tok = scan_json_number_token(cur);
+      if (!tok) {
+        return unexpected<error>(std::move(tok).error());
+      }
+      return iguana::detail::from_chars_exact(*tok, val, start_off);
+    }
   }
   else {
     bool neg = false;
@@ -720,8 +959,9 @@ template <bool IsJson5, arithmetic_type T>
 }
 
 template <bool IsJson5 = false, typename Opts = read_options>
-[[nodiscard]] inline expected<void, error> skip_json_value_ex(
-    codec::text_cursor& cur, const Opts& opts, uint32_t depth) {
+[[nodiscard]] inline expected<void, error> skip_json_value_impl(
+    codec::text_cursor& cur, const Opts& opts, uint32_t depth,
+    std::string& scratch) {
   auto allow_trailing = [&]() noexcept -> bool {
     if constexpr (IsJson5) {
       return true;
@@ -730,20 +970,20 @@ template <bool IsJson5 = false, typename Opts = read_options>
       return opts.allow_trailing_commas;
     }
   };
-  if (depth > opts.max_depth) {
+  if (depth > opts.max_depth) [[unlikely]] {
     return cur.make_err(errc::max_depth_exceeded, "JSON nesting too deep");
   }
-  if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-    return ws;
+  error ws_err{};
+  if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+    return unexpected<error>(ws_err);
   }
-  if (cur.eof()) {
+  if (cur.eof()) [[unlikely]] {
     return cur.make_err(errc::unexpected_eof, "unexpected end of JSON input");
   }
 
   const char ch = cur.peek();
   if (ch == '"' || (IsJson5 && ch == '\'')) {
-    std::string dummy;
-    auto res = scan_json_string_ex<IsJson5>(cur, dummy);
+    auto res = scan_json_string_ex<IsJson5>(cur, scratch);
     if (!res) {
       return unexpected<error>(std::move(res).error());
     }
@@ -751,69 +991,70 @@ template <bool IsJson5 = false, typename Opts = read_options>
   }
   if (ch == '{') {
     cur.advance();
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
     if (cur.consume('}')) {
       return {};
     }
-    std::string dummy;
     while (true) {
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (allow_trailing() && cur.consume('}')) {
         return {};
       }
-      auto k = scan_json_key_ex<IsJson5>(cur, dummy);
+      auto k = scan_json_key_ex<IsJson5>(cur, scratch);
       if (!k) {
         return unexpected<error>(std::move(k).error());
       }
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
-      if (!cur.consume(':')) {
+      if (!cur.consume(':')) [[unlikely]] {
         return cur.make_err(errc::expected_colon, "expected ':' after key");
       }
-      if (auto v = skip_json_value_ex<IsJson5>(cur, opts, depth + 1); !v) {
+      if (auto v = skip_json_value_impl<IsJson5>(cur, opts, depth + 1, scratch);
+          !v) {
         return v;
       }
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (cur.consume('}')) {
         return {};
       }
-      if (!cur.consume(',')) {
+      if (!cur.consume(',')) [[unlikely]] {
         return cur.make_err(errc::expected_comma, "expected ',' or '}'");
       }
     }
   }
   if (ch == '[') {
     cur.advance();
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
     if (cur.consume(']')) {
       return {};
     }
     while (true) {
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (allow_trailing() && cur.consume(']')) {
         return {};
       }
-      if (auto v = skip_json_value_ex<IsJson5>(cur, opts, depth + 1); !v) {
+      if (auto v = skip_json_value_impl<IsJson5>(cur, opts, depth + 1, scratch);
+          !v) {
         return v;
       }
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (cur.consume(']')) {
         return {};
       }
-      if (!cur.consume(',')) {
+      if (!cur.consume(',')) [[unlikely]] {
         return cur.make_err(errc::expected_comma, "expected ',' or ']'");
       }
     }
@@ -854,10 +1095,23 @@ template <bool IsJson5 = false, typename Opts = read_options>
   return cur.make_err(errc::type_mismatch, "unexpected token in JSON value");
 }
 
+template <bool IsJson5 = false, typename Opts = read_options>
+[[nodiscard]] inline expected<void, error> skip_json_value_ex(
+    codec::text_cursor& cur, const Opts& opts, uint32_t depth) {
+  std::string scratch;
+  return skip_json_value_impl<IsJson5>(cur, opts, depth, scratch);
+}
+
 [[nodiscard]] inline expected<void, error> skip_json_value(
     codec::text_cursor& cur, const read_options& opts, uint32_t depth) {
   return skip_json_value_ex<false>(cur, opts, depth);
 }
+
+template <bool IsJson5 = false, typename Format = format,
+          typename Opts = read_options, typename T = int>
+[[nodiscard]] expected<void, error> read_json_value_impl(
+    codec::text_cursor& cur, T& val, const Opts& opts, uint32_t depth,
+    std::string& key_scratch);
 
 template <bool IsJson5 = false, typename Format = format,
           typename Opts = read_options, typename T = int>
@@ -903,9 +1157,9 @@ template <typename K>
 }
 
 template <bool IsJson5, typename Format, typename Opts, typename T>
-[[nodiscard]] expected<void, error> read_json_value_ex(codec::text_cursor& cur,
-                                                       T& val, const Opts& opts,
-                                                       uint32_t depth) {
+[[nodiscard]] expected<void, error> read_json_value_impl(
+    codec::text_cursor& cur, T& val, const Opts& opts, uint32_t depth,
+    std::string& key_scratch) {
   auto allow_trailing = [&]() noexcept -> bool {
     if constexpr (IsJson5) {
       return true;
@@ -914,13 +1168,14 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
       return opts.allow_trailing_commas;
     }
   };
-  if (depth > opts.max_depth) {
+  if (depth > opts.max_depth) [[unlikely]] {
     return cur.make_err(errc::max_depth_exceeded, "JSON nesting too deep");
   }
-  if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-    return ws;
+  error ws_err{};
+  if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+    return unexpected<error>(ws_err);
   }
-  if (cur.eof()) {
+  if (cur.eof()) [[unlikely]] {
     return cur.make_err(errc::unexpected_eof, "unexpected end of JSON input");
   }
 
@@ -941,8 +1196,7 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     return cur.make_err(errc::expected_boolean, "expected JSON boolean");
   }
   else if constexpr (std::same_as<U, char>) {
-    std::string buf;
-    auto s = scan_json_string_ex<IsJson5>(cur, buf);
+    auto s = scan_json_string_ex<IsJson5>(cur, key_scratch);
     if (!s) {
       return unexpected<error>(std::move(s).error());
     }
@@ -959,8 +1213,7 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
   else if constexpr (enum_type<U>) {
     if (cur.peek() == '"' || (IsJson5 && cur.peek() == '\'')) {
       const size_t start_off = cur.offset();
-      std::string buf;
-      auto s = scan_json_string_ex<IsJson5>(cur, buf);
+      auto s = scan_json_string_ex<IsJson5>(cur, key_scratch);
       if (!s) {
         return unexpected<error>(std::move(s).error());
       }
@@ -973,7 +1226,8 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
       return {};
     }
     std::underlying_type_t<U> raw{};
-    auto res = read_json_value_ex<IsJson5, Format>(cur, raw, opts, depth);
+    auto res = read_json_value_impl<IsJson5, Format>(cur, raw, opts, depth,
+                                                     key_scratch);
     if (!res) {
       return res;
     }
@@ -981,23 +1235,16 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     return {};
   }
   else if constexpr (string_type<U>) {
-    std::string buf;
-    auto s = scan_json_string_ex<IsJson5>(cur, buf);
+    auto s = scan_json_string_ex<IsJson5>(cur, key_scratch);
     if (!s) {
       return unexpected<error>(std::move(s).error());
     }
-    if (s->second) {
-      val = std::move(buf);
-    }
-    else {
-      val.assign(s->first);
-    }
+    val.assign(s->first);
     return {};
   }
   else if constexpr (string_view_type<U>) {
     const size_t start_off = cur.offset();
-    std::string dummy;
-    auto s = scan_json_string_ex<IsJson5>(cur, dummy);
+    auto s = scan_json_string_ex<IsJson5>(cur, key_scratch);
     if (!s) {
       return unexpected<error>(std::move(s).error());
     }
@@ -1017,7 +1264,8 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     if (!val.has_value()) {
       val.emplace();
     }
-    return read_json_value_ex<IsJson5, Format>(cur, *val, opts, depth);
+    return read_json_value_impl<IsJson5, Format>(cur, *val, opts, depth,
+                                                key_scratch);
   }
   else if constexpr (unique_ptr_type<U>) {
     if (cur.consume("null")) {
@@ -1027,7 +1275,8 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     if (!val) {
       val = std::make_unique<typename U::element_type>();
     }
-    return read_json_value_ex<IsJson5, Format>(cur, *val, opts, depth);
+    return read_json_value_impl<IsJson5, Format>(cur, *val, opts, depth,
+                                                key_scratch);
   }
   else if constexpr (shared_ptr_type<U>) {
     if (cur.consume("null")) {
@@ -1037,7 +1286,8 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     if (!val) {
       val = std::make_shared<typename U::element_type>();
     }
-    return read_json_value_ex<IsJson5, Format>(cur, *val, opts, depth);
+    return read_json_value_impl<IsJson5, Format>(cur, *val, opts, depth,
+                                                key_scratch);
   }
   else if constexpr (variant_type<U>) {
     const char* saved = cur.save();
@@ -1061,7 +1311,8 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
         }
         else {
           alt_t candidate{};
-          if (read_json_value_ex<IsJson5, Format>(cur, candidate, opts, depth)
+          if (read_json_value_impl<IsJson5, Format>(cur, candidate, opts, depth,
+                                                    key_scratch)
                   .has_value()) {
             val.template emplace<I>(std::move(candidate));
             matched = true;
@@ -1081,138 +1332,137 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     return {};
   }
   else if constexpr (sequence_container<U>) {
-    if (!cur.consume('[')) {
+    if (!cur.consume('[')) [[unlikely]] {
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
     val.clear();
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
     if (cur.consume(']')) {
       return {};
     }
     while (true) {
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (allow_trailing() && cur.consume(']')) {
         return {};
       }
       typename U::value_type item{};
-      if (auto r = read_json_value_ex<IsJson5, Format>(cur, item, opts,
-                                                       depth + 1);
+      if (auto r = read_json_value_impl<IsJson5, Format>(cur, item, opts,
+                                                         depth + 1, key_scratch);
           !r) {
         return r;
       }
       val.push_back(std::move(item));
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (cur.consume(']')) {
         return {};
       }
-      if (!cur.consume(',')) {
+      if (!cur.consume(',')) [[unlikely]] {
         return cur.make_err(errc::expected_comma, "expected ',' or ']'");
       }
     }
   }
   else if constexpr (set_container<U>) {
-    if (!cur.consume('[')) {
+    if (!cur.consume('[')) [[unlikely]] {
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
     val.clear();
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
     if (cur.consume(']')) {
       return {};
     }
     while (true) {
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (allow_trailing() && cur.consume(']')) {
         return {};
       }
       typename U::value_type item{};
-      if (auto r = read_json_value_ex<IsJson5, Format>(cur, item, opts,
-                                                       depth + 1);
+      if (auto r = read_json_value_impl<IsJson5, Format>(cur, item, opts,
+                                                         depth + 1, key_scratch);
           !r) {
         return r;
       }
       val.insert(std::move(item));
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (cur.consume(']')) {
         return {};
       }
-      if (!cur.consume(',')) {
+      if (!cur.consume(',')) [[unlikely]] {
         return cur.make_err(errc::expected_comma, "expected ',' or ']'");
       }
     }
   }
   else if constexpr (fixed_array_type<U>) {
-    if (!cur.consume('[')) {
+    if (!cur.consume('[')) [[unlikely]] {
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
     const size_t cap = std::size(val);
     size_t idx = 0;
     if (!cur.consume(']')) {
       while (true) {
-        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-          return ws;
+        if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+          return unexpected<error>(ws_err);
         }
         if (allow_trailing() && cur.consume(']')) {
           break;
         }
-        if (idx >= cap) {
+        if (idx >= cap) [[unlikely]] {
           return cur.make_err(errc::type_mismatch,
                               "JSON array exceeds fixed array capacity");
         }
-        if (auto r = read_json_value_ex<IsJson5, Format>(cur, val[idx], opts,
-                                                         depth + 1);
+        if (auto r = read_json_value_impl<IsJson5, Format>(
+                cur, val[idx], opts, depth + 1, key_scratch);
             !r) {
           return r;
         }
         ++idx;
-        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-          return ws;
+        if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+          return unexpected<error>(ws_err);
         }
         if (cur.consume(']')) {
           break;
         }
-        if (!cur.consume(',')) {
+        if (!cur.consume(',')) [[unlikely]] {
           return cur.make_err(errc::expected_comma, "expected ',' or ']'");
         }
       }
     }
-    if (idx != cap) {
+    if (idx != cap) [[unlikely]] {
       return cur.make_err(errc::type_mismatch,
                           "JSON array size does not match fixed array size");
     }
     return {};
   }
   else if constexpr (map_container<U>) {
-    if (!cur.consume('{')) {
+    if (!cur.consume('{')) [[unlikely]] {
       return cur.make_err(errc::expected_object_open, "expected '{'");
     }
     val.clear();
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
     if (cur.consume('}')) {
       return {};
     }
     using key_t = typename U::key_type;
     using mapped_t = typename U::mapped_type;
-    std::string key_scratch;
     while (true) {
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (allow_trailing() && cur.consume('}')) {
         return {};
@@ -1233,74 +1483,74 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
       if (!parsed_key) {
         return unexpected<error>(std::move(parsed_key).error());
       }
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
-      if (!cur.consume(':')) {
+      if (!cur.consume(':')) [[unlikely]] {
         return cur.make_err(errc::expected_colon, "expected ':' after map key");
       }
       mapped_t mapped{};
-      if (auto vr = read_json_value_ex<IsJson5, Format>(cur, mapped, opts,
-                                                        depth + 1);
+      if (auto vr = read_json_value_impl<IsJson5, Format>(
+              cur, mapped, opts, depth + 1, key_scratch);
           !vr) {
         return vr;
       }
       val.insert_or_assign(std::move(*parsed_key), std::move(mapped));
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (cur.consume('}')) {
         return {};
       }
-      if (!cur.consume(',')) {
+      if (!cur.consume(',')) [[unlikely]] {
         return cur.make_err(errc::expected_comma, "expected ',' or '}'");
       }
     }
   }
   else if constexpr (pair_type<U>) {
-    if (!cur.consume('[')) {
+    if (!cur.consume('[')) [[unlikely]] {
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
-    if (auto r1 = read_json_value_ex<IsJson5, Format>(cur, val.first, opts,
-                                                      depth + 1);
+    if (auto r1 = read_json_value_impl<IsJson5, Format>(
+            cur, val.first, opts, depth + 1, key_scratch);
         !r1) {
       return r1;
     }
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
-    if (!cur.consume(',')) {
+    if (!cur.consume(',')) [[unlikely]] {
       return cur.make_err(errc::expected_comma, "expected ',' in pair");
     }
-    if (auto r2 = read_json_value_ex<IsJson5, Format>(cur, val.second, opts,
-                                                      depth + 1);
+    if (auto r2 = read_json_value_impl<IsJson5, Format>(
+            cur, val.second, opts, depth + 1, key_scratch);
         !r2) {
       return r2;
     }
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
     if (allow_trailing()) {
       (void)cur.consume(',');
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
     }
-    if (!cur.consume(']')) {
+    if (!cur.consume(']')) [[unlikely]] {
       return cur.make_err(errc::expected_array_close, "expected ']'");
     }
     return {};
   }
   else if constexpr (tuple_type<U>) {
-    if (!cur.consume('[')) {
+    if (!cur.consume('[')) [[unlikely]] {
       return cur.make_err(errc::expected_array_open, "expected '['");
     }
     constexpr size_t N = std::tuple_size_v<U>;
     if constexpr (N == 0) {
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
-      if (!cur.consume(']')) {
+      if (!cur.consume(']')) [[unlikely]] {
         return cur.make_err(errc::expected_array_close, "expected ']'");
       }
       return {};
@@ -1311,18 +1561,18 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
         auto step = [&](auto idx_c) -> bool {
           constexpr size_t I = decltype(idx_c)::value;
           if constexpr (I > 0) {
-            if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-              status = std::move(ws);
+            if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+              status = unexpected<error>(ws_err);
               return false;
             }
-            if (!cur.consume(',')) {
+            if (!cur.consume(',')) [[unlikely]] {
               status = cur.make_err(errc::expected_comma,
                                     "expected ',' between tuple elements");
               return false;
             }
           }
-          auto r = read_json_value_ex<IsJson5, Format>(cur, std::get<I>(val),
-                                                       opts, depth + 1);
+          auto r = read_json_value_impl<IsJson5, Format>(
+              cur, std::get<I>(val), opts, depth + 1, key_scratch);
           if (!r) {
             status = std::move(r);
             return false;
@@ -1334,27 +1584,27 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
       if (!status) {
         return status;
       }
-      if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-        return ws;
+      if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+        return unexpected<error>(ws_err);
       }
       if (allow_trailing()) {
         (void)cur.consume(',');
-        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-          return ws;
+        if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+          return unexpected<error>(ws_err);
         }
       }
-      if (!cur.consume(']')) {
+      if (!cur.consume(']')) [[unlikely]] {
         return cur.make_err(errc::expected_array_close, "expected ']'");
       }
       return {};
     }
   }
   else if constexpr (refl::reflectable<U>) {
-    if (!cur.consume('{')) {
+    if (!cur.consume('{')) [[unlikely]] {
       return cur.make_err(errc::expected_object_open, "expected '{'");
     }
-    if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-      return ws;
+    if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+      return unexpected<error>(ws_err);
     }
 
     constexpr size_t N = refl::meta<U>::count;
@@ -1367,24 +1617,23 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     const size_t obj_start_off = cur.offset();
 
     if (!cur.consume('}')) {
-      std::string key_scratch;
       size_t hint_idx = 0;
       while (true) {
-        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-          return ws;
+        if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+          return unexpected<error>(ws_err);
         }
         if (allow_trailing() && cur.consume('}')) {
           break;
         }
         const size_t key_off = cur.offset();
         auto kscan = scan_json_key_ex<IsJson5>(cur, key_scratch);
-        if (!kscan) {
+        if (!kscan) [[unlikely]] {
           return unexpected<error>(std::move(kscan).error());
         }
-        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-          return ws;
+        if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+          return unexpected<error>(ws_err);
         }
-        if (!cur.consume(':')) {
+        if (!cur.consume(':')) [[unlikely]] {
           return cur.make_err(errc::expected_colon, "expected ':' after key");
         }
 
@@ -1393,7 +1642,8 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
             return make_error(errc::unknown_field, key_off,
                               "unknown field in JSON object");
           }
-          if (auto sk = skip_json_value_ex<IsJson5>(cur, opts, depth + 1);
+          if (auto sk = skip_json_value_impl<IsJson5>(cur, opts, depth + 1,
+                                                      key_scratch);
               !sk) {
             return sk;
           }
@@ -1405,31 +1655,32 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
                 if constexpr (has_req) {
                   seen[decltype(info)::index] = true;
                 }
-                return read_json_value_ex<IsJson5, Format>(cur, field, opts,
-                                                           depth + 1);
+                return read_json_value_impl<IsJson5, Format>(
+                    cur, field, opts, depth + 1, key_scratch);
               });
-          if (!dr) {
+          if (!dr) [[unlikely]] {
             return unexpected<error>(std::move(dr).error());
           }
-          if (!*dr) {
+          if (!*dr) [[unlikely]] {
             if (!opts.allow_unknown_fields) {
               return make_error(errc::unknown_field, key_off,
                                 "unknown field in JSON object");
             }
-            if (auto sk = skip_json_value_ex<IsJson5>(cur, opts, depth + 1);
+            if (auto sk = skip_json_value_impl<IsJson5>(cur, opts, depth + 1,
+                                                        key_scratch);
                 !sk) {
               return sk;
             }
           }
         }
 
-        if (auto ws = skip_ws_and_comments_ex<IsJson5>(cur, opts); !ws) {
-          return ws;
+        if (!skip_ws_fast<IsJson5>(cur, opts, ws_err)) [[unlikely]] {
+          return unexpected<error>(ws_err);
         }
         if (cur.consume('}')) {
           break;
         }
-        if (!cur.consume(',')) {
+        if (!cur.consume(',')) [[unlikely]] {
           return cur.make_err(errc::expected_comma, "expected ',' or '}'");
         }
       }
@@ -1463,6 +1714,15 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     return cur.make_err(errc::unsupported_type,
                         "type is not deserializable from JSON");
   }
+}
+
+template <bool IsJson5, typename Format, typename Opts, typename T>
+[[nodiscard]] expected<void, error> read_json_value_ex(codec::text_cursor& cur,
+                                                       T& val, const Opts& opts,
+                                                       uint32_t depth) {
+  std::string key_scratch;
+  return read_json_value_impl<IsJson5, Format>(cur, val, opts, depth,
+                                               key_scratch);
 }
 
 template <typename T>

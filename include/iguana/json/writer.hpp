@@ -173,15 +173,27 @@ inline void write_escaped_bytes(codec::string_sink& sink, std::string_view sv,
 
 inline void write_json_string(codec::string_sink& sink, std::string_view sv,
                               bool escape_unicode) {
-  sink.push_back('"');
-  if (!sv.empty()) {
-    if (!needs_json_escape(sv, escape_unicode)) [[likely]] {
-      sink.append(sv);
+  if (sv.empty()) {
+    sink.append("\"\"", 2);
+    return;
+  }
+  if (!needs_json_escape(sv, escape_unicode)) [[likely]] {
+    if (sv.size() + 2 <= 512u) [[likely]] {
+      char* p = sink.ensure(sv.size() + 2u);
+      p[0] = '"';
+      std::memcpy(p + 1, sv.data(), sv.size());
+      p[sv.size() + 1] = '"';
+      sink.advance(sv.size() + 2u);
     }
     else {
-      write_escaped_bytes(sink, sv, escape_unicode);
+      sink.push_back('"');
+      sink.append(sv);
+      sink.push_back('"');
     }
+    return;
   }
+  sink.push_back('"');
+  write_escaped_bytes(sink, sv, escape_unicode);
   sink.push_back('"');
 }
 
@@ -427,24 +439,31 @@ template <bool IsJson5, typename Opts, typename K>
     write_key_with_opts<IsJson5>(sink, std::string_view{key}, opts);
     return {};
   }
+  else if constexpr (integral_type<U>) {
+    char* p = sink.ensure(36);
+    char q = '"';
+    if constexpr (IsJson5) {
+      q = opts.single_quotes ? '\'' : '"';
+    }
+    p[0] = q;
+    char* end = iguana::detail::fast_itoa(p + 1, key);
+    *end++ = q;
+    sink.advance(static_cast<size_t>(end - p));
+    return {};
+  }
   else if constexpr (arithmetic_type<U>) {
-    char buf[64];
-    auto [ptr, ec] = iguana::detail::to_chars(buf, buf + sizeof(buf), key);
-    if (ec != std::errc{}) {
+    char* p = sink.ensure(64);
+    auto [ptr, ec] = iguana::detail::to_chars(p + 1, p + 63, key);
+    if (ec != std::errc{}) [[unlikely]] {
       return make_error(errc::invalid_number, 0, "failed to format map key");
     }
-    const char q = []() constexpr -> char { return '"'; }();
+    char q = '"';
     if constexpr (IsJson5) {
-      const char q5 = opts.single_quotes ? '\'' : '"';
-      sink.push_back(q5);
-      sink.append(buf, static_cast<size_t>(ptr - buf));
-      sink.push_back(q5);
+      q = opts.single_quotes ? '\'' : '"';
     }
-    else {
-      sink.push_back(q);
-      sink.append(buf, static_cast<size_t>(ptr - buf));
-      sink.push_back(q);
-    }
+    p[0] = q;
+    *ptr++ = q;
+    sink.advance(static_cast<size_t>(ptr - p));
     return {};
   }
   else if constexpr (enum_type<U>) {
@@ -489,16 +508,13 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     return {};
   }
   else if constexpr (integral_type<U>) {
-    char buf[64];
-    auto [ptr, ec] = iguana::detail::to_chars(buf, buf + sizeof(buf), val);
-    if (ec != std::errc{}) {
-      return make_error(errc::invalid_number, 0, "failed to format integer");
-    }
-    sink.append(buf, static_cast<size_t>(ptr - buf));
+    char* p = sink.ensure(32);
+    char* end = iguana::detail::fast_itoa(p, val);
+    sink.advance(static_cast<size_t>(end - p));
     return {};
   }
   else if constexpr (floating_type<U>) {
-    if (!std::isfinite(val)) {
+    if (!std::isfinite(val)) [[unlikely]] {
       if constexpr (IsJson5) {
         if (opts.allow_nan_inf) {
           if (std::isnan(val)) {
@@ -524,13 +540,13 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
                           "NaN and Infinity are not valid JSON numbers");
       }
     }
-    char buf[64];
-    auto [ptr, ec] = iguana::detail::to_chars(buf, buf + sizeof(buf), val);
-    if (ec != std::errc{}) {
+    char* p = sink.ensure(64);
+    auto [ptr, ec] = iguana::detail::to_chars(p, p + 64, val);
+    if (ec != std::errc{}) [[unlikely]] {
       return make_error(errc::invalid_number, 0,
                         "failed to format floating-point number");
     }
-    sink.append(buf, static_cast<size_t>(ptr - buf));
+    sink.advance(static_cast<size_t>(ptr - p));
     return {};
   }
   else if constexpr (enum_type<U>) {
