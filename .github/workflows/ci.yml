@@ -2,72 +2,161 @@ name: CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
 
 jobs:
-  linux:
-    name: Linux (${{ matrix.compiler }}, sanitizers=${{ matrix.sanitizers }})
-    runs-on: ubuntu-24.04
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - compiler: g++-14
-            cc: gcc-14
-            cxx: g++-14
+          - name: Linux GCC Release
+            os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            build_type: Release
             sanitizers: "OFF"
-          - compiler: g++-14
-            cc: gcc-14
-            cxx: g++-14
-            sanitizers: "ON"
-          - compiler: clang++-18
-            cc: clang-18
-            cxx: clang++-18
+            benchmarks: "ON"
+          - name: Linux Clang Release
+            os: ubuntu-latest
+            cc: clang
+            cxx: clang++
+            build_type: Release
             sanitizers: "OFF"
-          - compiler: clang++-18
-            cc: clang-18
-            cxx: clang++-18
+            benchmarks: "OFF"
+          - name: Linux GCC Debug
+            os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            build_type: Debug
+            sanitizers: "OFF"
+            benchmarks: "OFF"
+          - name: Linux GCC ASan+UBSan
+            os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            build_type: Debug
             sanitizers: "ON"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure
-        env:
-          CC: ${{ matrix.cc }}
-          CXX: ${{ matrix.cxx }}
-        run: cmake -B build -G Ninja -DIGUANA_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
-      - name: Build
-        run: cmake --build build
-      - name: Test
-        run: |
-          ctest --test-dir build --output-on-failure
-          ./build/basic_usage
+            benchmarks: "OFF"
+          - name: Linux Clang ASan+UBSan
+            os: ubuntu-latest
+            cc: clang
+            cxx: clang++
+            build_type: Debug
+            sanitizers: "ON"
+            benchmarks: "OFF"
+          - name: macOS Apple Clang Release
+            os: macos-latest
+            cc: ""
+            cxx: ""
+            build_type: Release
+            sanitizers: "OFF"
+            benchmarks: "OFF"
+          - name: Windows VS2022 Release
+            os: windows-2022
+            cc: ""
+            cxx: ""
+            build_type: Release
+            sanitizers: "OFF"
+            benchmarks: "OFF"
 
-  macos:
-    name: macOS (Apple Clang)
-    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        run: cmake --build build -j
-      - name: Test
-        run: |
-          ctest --test-dir build --output-on-failure
-          ./build/basic_usage
+      - name: Checkout
+        uses: actions/checkout@v4
 
-  windows:
-    name: Windows (MSVC)
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64
-      - name: Build
-        run: cmake --build build --config Release
-      - name: Test
+      - name: Configure CMake
+        shell: bash
         run: |
-          ctest --test-dir build -C Release --output-on-failure
-          .\build\Release\basic_usage.exe
+          if [ -n "${{ matrix.cc }}" ]; then
+            export CC="${{ matrix.cc }}"
+            export CXX="${{ matrix.cxx }}"
+          fi
+          cmake -S . -B .build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DIGUANA_ENABLE_SANITIZERS=${{ matrix.sanitizers }} \
+            -DIGUANA_BUILD_BENCHMARKS=${{ matrix.benchmarks }}
+
+      - name: Build
+        shell: bash
+        run: cmake --build .build --config ${{ matrix.build_type }} -j 4
+
+      - name: Run CTest
+        shell: bash
+        run: ctest --test-dir .build -C ${{ matrix.build_type }} --output-on-failure
+
+      - name: Run Example
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "windows-2022" ]; then
+            ./.build/Release/basic_usage.exe
+          else
+            ./.build/basic_usage
+          fi
+
+      - name: Benchmark Smoke Run
+        if: matrix.os == 'ubuntu-latest' && matrix.cxx == 'g++' && matrix.build_type == 'Release'
+        shell: bash
+        run: ./.build/bench_all
+
+      - name: Standalone & -fno-exceptions Compile Check
+        if: matrix.os == 'ubuntu-latest' && matrix.build_type == 'Release'
+        shell: bash
+        run: |
+          for std in c++20 c++23; do
+            cat <<'EOF' | ${{ matrix.cxx }} -std=${std} -O2 -fno-exceptions -Wall -Wextra -Wpedantic -Werror -Iinclude -x c++ - -o /tmp/iguana_standalone_check
+          #include "iguana/iguana.hpp"
+
+          #include <array>
+          #include <cassert>
+          #include <cstdint>
+          #include <span>
+          #include <string>
+          #include <vector>
+
+          struct Inner {
+            int32_t code = 7;
+            std::string tag = "ok";
+            bool operator==(const Inner&) const = default;
+          };
+
+          struct Payload {
+            int64_t id = 42;
+            double price = 12.5;
+            Inner inner{};
+            std::vector<int32_t> levels{};
+            bool operator==(const Payload&) const = default;
+          };
+
+          int main() {
+            Payload src{};
+            src.levels = {1, 2, 3, 4};
+
+            auto check = [&](auto&& encoded, auto&& decode_fn) {
+              assert(encoded.has_value());
+              Payload dst{};
+              auto dec = decode_fn(dst, *encoded);
+              assert(dec.has_value());
+              assert(dst == src);
+            };
+
+            check(iguana::to_json(src), [](Payload& d, const std::string& s) { return iguana::from_json(d, s); });
+            check(iguana::to_json(src), [](Payload& d, const std::string& s) { return iguana::from_json5(d, s); });
+            check(iguana::to_yaml(src), [](Payload& d, const std::string& s) { return iguana::from_yaml(d, s); });
+            check(iguana::to_pb(src), [](Payload& d, const std::string& s) { return iguana::from_pb(d, s); });
+            check(iguana::to_msgpack(src), [](Payload& d, const std::string& s) { return iguana::from_msgpack(d, s); });
+            check(iguana::to_cbor(src), [](Payload& d, const std::string& s) { return iguana::from_cbor(d, s); });
+
+            std::array<std::byte, 256> span_buf{};
+            const size_t expected = iguana::pb_size(src);
+            auto written = iguana::to_pb(src, std::span<std::byte>(span_buf));
+            assert(written.has_value() && *written == expected);
+            return 0;
+          }
+          EOF
+            /tmp/iguana_standalone_check
+          done
+          rm -f /tmp/iguana_standalone_check
