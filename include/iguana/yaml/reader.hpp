@@ -898,7 +898,7 @@ template <typename T>
               refl::meta<U>::template field_info<Is>::is_required);
     }(std::make_index_sequence<N>{});
     std::array<bool, (N > 0 ? N : 1)> seen{};
-    const size_t obj_off = cur.offset();
+    [[maybe_unused]] const size_t obj_off = cur.offset();
 
     skip_flow_ws(cur);
     if (!cur.consume('}')) {
@@ -1538,7 +1538,7 @@ template <typename T>
               refl::meta<U>::template field_info<Is>::is_required);
     }(std::make_index_sequence<N>{});
     std::array<bool, (N > 0 ? N : 1)> seen{};
-    const size_t obj_off = st.cur.offset();
+    [[maybe_unused]] const size_t obj_off = st.cur.offset();
     size_t hint_idx = 0;
 
     while (!st.at_eof && st.indent == block_indent && !is_seq_bullet(st.cur)) {

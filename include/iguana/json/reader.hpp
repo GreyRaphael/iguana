@@ -1614,7 +1614,7 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     }(std::make_index_sequence<N>{});
 
     std::array<bool, (N > 0 ? N : 1)> seen{};
-    const size_t obj_start_off = cur.offset();
+    [[maybe_unused]] const size_t obj_start_off = cur.offset();
 
     if (!cur.consume('}')) {
       size_t hint_idx = 0;

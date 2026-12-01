@@ -62,7 +62,7 @@ TEST_CASE("expected basic and constexpr") {
   CHECK(*same_ok == 10);
   CHECK(!same_err.has_value());
   CHECK(same_err.error() == 20);
-  same_ok = unexpected<int>(30);
+  same_ok = iguana::unexpected<int>(30);
   CHECK(!same_ok.has_value());
   CHECK(same_ok.error() == 30);
   same_ok.emplace(77);
@@ -82,7 +82,7 @@ TEST_CASE("expected basic and constexpr") {
   s = std::string("hello");
   CHECK(s);
   CHECK(*s == "hello");
-  s = unexpected<std::string>("boom");
+  s = iguana::unexpected<std::string>("boom");
   CHECK(!s);
   CHECK(s.error() == "boom");
 }
@@ -90,7 +90,7 @@ TEST_CASE("expected basic and constexpr") {
 TEST_CASE("expected monadic operations and expected<void, E>") {
   auto parse_even = [](int x) -> expected<int, errc> {
     if (x % 2 == 0) return x / 2;
-    return unexpected(errc::invalid_argument);
+    return iguana::unexpected(errc::invalid_argument);
   };
 
   expected<int, errc> a(10);

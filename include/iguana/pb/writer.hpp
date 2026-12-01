@@ -638,7 +638,8 @@ template <typename T>
       (([&] {
          using FI = refl::meta<U>::template field_info<Is>;
          using FT = typename FI::value_type;
-         constexpr size_t payload_max = flat_scalar_field_max_bytes<FT>();
+         [[maybe_unused]] constexpr size_t payload_max =
+             flat_scalar_field_max_bytes<FT>();
          if constexpr (payload_max == 0) {
            ok = false;
          }

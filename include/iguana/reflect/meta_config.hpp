@@ -58,8 +58,57 @@ consteval std::string_view raw_nttp_signature() noexcept {
 #endif
 }
 
+#if IGUANA_COMPILER_MSVC
+template <typename Ptr>
+struct msvc_member_ptr_box {
+  Ptr ptr;
+};
+
+template <typename Ptr>
+msvc_member_ptr_box(Ptr) -> msvc_member_ptr_box<Ptr>;
+
+template <typename T>
+struct msvc_fake_owner {
+  inline static std::remove_cvref_t<T> value{};
+};
+
+template <auto MemberPtr>
+inline constexpr auto msvc_wrapped_member_ptr = msvc_member_ptr_box{
+    &(msvc_fake_owner<
+        typename member_ptr_traits<decltype(MemberPtr)>::owner_type>::value.*
+      MemberPtr)};
+
+template <auto Box>
+consteval std::string_view msvc_extract_ptr_name() noexcept {
+  constexpr std::string_view sig = __FUNCSIG__;
+  constexpr auto end = sig.rfind("}>");
+  constexpr auto body = sig.substr(0, end);
+  constexpr auto arrow = body.rfind("->");
+  constexpr std::string_view raw_tail =
+      (arrow != std::string_view::npos)
+          ? body.substr(arrow + 2)
+          : body.substr(body.find_last_of(".:") + 1);
+  size_t len = raw_tail.size();
+  while (len > 0 &&
+         !(raw_tail[len - 1] == '_' ||
+           (raw_tail[len - 1] >= 'a' && raw_tail[len - 1] <= 'z') ||
+           (raw_tail[len - 1] >= 'A' && raw_tail[len - 1] <= 'Z') ||
+           (raw_tail[len - 1] >= '0' && raw_tail[len - 1] <= '9'))) {
+    --len;
+  }
+  return raw_tail.substr(0, len);
+}
+#endif
+
 template <auto Ptr>
 consteval std::string_view member_ptr_name() noexcept {
+#if IGUANA_COMPILER_MSVC
+  if constexpr (std::is_member_object_pointer_v<decltype(Ptr)> &&
+                std::is_default_constructible_v<
+                    typename member_ptr_traits<decltype(Ptr)>::owner_type>) {
+    return msvc_extract_ptr_name<msvc_wrapped_member_ptr<Ptr>>();
+  }
+#endif
   constexpr std::string_view sample = raw_nttp_signature<0>();
   constexpr size_t prefix_len = sample.find('0');
   constexpr size_t suffix_len = sample.size() - prefix_len - 1;
@@ -104,16 +153,16 @@ struct field_descriptor {
   static constexpr auto member_ptr = MemberPtr;
   attrs_type attrs{};
 
-  static constexpr std::string_view raw_name =
-      detail::member_ptr_name<MemberPtr>();
   static constexpr bool is_skipped = has_attr_v<skip_t, attrs_type>;
   static constexpr bool is_required = has_attr_v<required_t, attrs_type>;
 
-  static constexpr std::string_view effective_name() noexcept {
-    return get_alias_or(attrs_type{}, detail::normalize_member_name(raw_name));
+  static consteval std::string_view raw_name() noexcept {
+    return detail::member_ptr_name<MemberPtr>();
   }
 
-  static constexpr std::string_view name = effective_name();
+  static consteval std::string_view effective_name() noexcept {
+    return get_alias_or(attrs_type{}, detail::normalize_member_name(raw_name()));
+  }
 
   [[nodiscard]] static constexpr value_type& get(owner_type& obj) noexcept {
     return obj.*MemberPtr;

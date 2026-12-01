@@ -378,7 +378,7 @@ template <bool AsBinary, typename T>
           });
     }
     else {
-      const size_t obj_off = cur.offset();
+      [[maybe_unused]] const size_t obj_off = cur.offset();
       auto len_res = read_map_len(cur);
       if (!len_res) return unexpected<error>(len_res.error());
 

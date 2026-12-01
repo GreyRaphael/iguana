@@ -341,74 +341,88 @@ struct pb_meta {
   static constexpr size_t wire_count = count_wire_entries();
 
  private:
+  template <typename FI>
+  static consteval uint32_t field_tag_or(uint32_t fallback) noexcept {
+    if constexpr (FI::template has_attr_if<is_tag_attr>) {
+      return FI::template get_attr_if<is_tag_attr>().value;
+    }
+    else {
+      return fallback;
+    }
+  }
+
+  template <typename FI, size_t I, size_t KAlts, size_t AltOffset,
+            encoding_mode Mode>
+  static consteval void append_oneof_entries(
+      std::array<pb_entry_desc, wire_count>& arr, size_t& out_idx,
+      uint32_t& next_auto_tag) {
+    if constexpr (FI::template has_attr_if<is_oneof_attr>) {
+      constexpr auto oo = FI::template get_attr_if<is_oneof_attr>();
+      static_assert(
+          oo.values.size() == KAlts,
+          "pb::oneof tag count must match non-monostate variant alternatives");
+      for (size_t j = 0; j < KAlts; ++j) {
+        const uint32_t fn = oo.values[j];
+        if (!is_valid_field_number(fn)) {
+          iguana::detail::consteval_fail("invalid protobuf field number");
+        }
+        arr[out_idx++] = pb_entry_desc{I, AltOffset + j, true, fn, Mode};
+        if (fn >= next_auto_tag) {
+          next_auto_tag = fn + 1;
+        }
+      }
+    }
+    else {
+      const uint32_t base_fn = field_tag_or<FI>(next_auto_tag);
+      for (size_t j = 0; j < KAlts; ++j) {
+        const uint32_t fn = base_fn + static_cast<uint32_t>(j);
+        if (!is_valid_field_number(fn)) {
+          iguana::detail::consteval_fail("invalid protobuf field number");
+        }
+        arr[out_idx++] = pb_entry_desc{I, AltOffset + j, true, fn, Mode};
+        if (fn >= next_auto_tag) {
+          next_auto_tag = fn + 1;
+        }
+      }
+    }
+  }
+
+  template <size_t I>
+  static consteval void append_field_entries(
+      std::array<pb_entry_desc, wire_count>& arr, size_t& out_idx,
+      uint32_t& next_auto_tag) {
+    if constexpr (!is_unknown_field_at<I>()) {
+      using FI = refl::meta<type>::template field_info<I>;
+      using FT = typename FI::value_type;
+      constexpr encoding_mode mode = compute_encoding_mode<I>();
+
+      if constexpr (variant_type<FT>) {
+        constexpr size_t k_alts = variant_alt_count<FT>();
+        constexpr size_t alt_offset = has_monostate_first<FT>() ? 1 : 0;
+        static_assert(k_alts > 0, "empty variant not supported in pb");
+        append_oneof_entries<FI, I, k_alts, alt_offset, mode>(
+            arr, out_idx, next_auto_tag);
+      }
+      else {
+        const uint32_t fn = field_tag_or<FI>(next_auto_tag);
+        if (!is_valid_field_number(fn)) {
+          iguana::detail::consteval_fail("invalid protobuf field number");
+        }
+        arr[out_idx++] = pb_entry_desc{I, 0, false, fn, mode};
+        if (fn >= next_auto_tag) {
+          next_auto_tag = fn + 1;
+        }
+      }
+    }
+  }
+
   static consteval std::array<pb_entry_desc, wire_count> build_entries() {
     std::array<pb_entry_desc, wire_count> arr{};
     if constexpr (wire_count > 0) {
       size_t out_idx = 0;
       uint32_t next_auto_tag = 1;
       [&]<size_t... Is>(std::index_sequence<Is...>) {
-        (([&] {
-           if constexpr (!is_unknown_field_at<Is>()) {
-             using FI = refl::meta<type>::template field_info<Is>;
-             using FT = typename FI::value_type;
-             constexpr encoding_mode mode = compute_encoding_mode<Is>();
-
-             if constexpr (variant_type<FT>) {
-               constexpr size_t k_alts = variant_alt_count<FT>();
-               constexpr size_t alt_offset = has_monostate_first<FT>() ? 1 : 0;
-               static_assert(k_alts > 0, "empty variant not supported in pb");
-
-               if constexpr (FI::template has_attr_if<is_oneof_attr>) {
-                 constexpr auto oo = FI::template get_attr_if<is_oneof_attr>();
-                 static_assert(
-                     oo.values.size() == k_alts,
-                     "pb::oneof tag count must match non-monostate variant alternatives");
-                 for (size_t j = 0; j < k_alts; ++j) {
-                   const uint32_t fn = oo.values[j];
-                   if (!is_valid_field_number(fn)) {
-                     iguana::detail::consteval_fail("invalid protobuf field number");
-                   }
-                   arr[out_idx++] = pb_entry_desc{
-                       Is, alt_offset + j, true, fn, mode};
-                   if (fn >= next_auto_tag) {
-                     next_auto_tag = fn + 1;
-                   }
-                 }
-               }
-               else {
-                 uint32_t base_fn = next_auto_tag;
-                 if constexpr (FI::template has_attr_if<is_tag_attr>) {
-                   base_fn = FI::template get_attr_if<is_tag_attr>().value;
-                 }
-                 for (size_t j = 0; j < k_alts; ++j) {
-                   const uint32_t fn = base_fn + static_cast<uint32_t>(j);
-                   if (!is_valid_field_number(fn)) {
-                     iguana::detail::consteval_fail("invalid protobuf field number");
-                   }
-                   arr[out_idx++] = pb_entry_desc{
-                       Is, alt_offset + j, true, fn, mode};
-                   if (fn >= next_auto_tag) {
-                     next_auto_tag = fn + 1;
-                   }
-                 }
-               }
-             }
-             else {
-               uint32_t fn = next_auto_tag;
-               if constexpr (FI::template has_attr_if<is_tag_attr>) {
-                 fn = FI::template get_attr_if<is_tag_attr>().value;
-               }
-               if (!is_valid_field_number(fn)) {
-                 iguana::detail::consteval_fail("invalid protobuf field number");
-               }
-               arr[out_idx++] = pb_entry_desc{Is, 0, false, fn, mode};
-               if (fn >= next_auto_tag) {
-                 next_auto_tag = fn + 1;
-               }
-             }
-           }
-         })(),
-         ...);
+        (append_field_entries<Is>(arr, out_idx, next_auto_tag), ...);
       }(std::make_index_sequence<refl_count>{});
 
       // Validate uniqueness of all field numbers at compile time

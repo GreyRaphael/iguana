@@ -497,7 +497,12 @@ template <typename T>
       return refl::for_each_field(
           val, [&](const auto& field, auto info) -> expected<void, error> {
             constexpr size_t I = decltype(info)::index;
-            if (!(I == 0 && first_inline)) {
+            if constexpr (I == 0) {
+              if (!first_inline) {
+                sink.append_chars(indent, ' ');
+              }
+            }
+            else {
               sink.append_chars(indent, ' ');
             }
             write_yaml_string(sink, info.name);

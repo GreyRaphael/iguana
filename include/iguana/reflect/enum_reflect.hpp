@@ -11,7 +11,13 @@
 #include "iguana/core/config.hpp"
 #include "iguana/core/static_map.hpp"
 
-#if IGUANA_COMPILER_CLANG && (__clang_major__ >= 17)
+#if IGUANA_COMPILER_CLANG && defined(__has_warning)
+#  if __has_warning("-Wenum-constexpr-conversion")
+#    define IGUANA_HAS_ENUM_CONSTEXPR_WARNING 1
+#  endif
+#endif
+
+#if defined(IGUANA_HAS_ENUM_CONSTEXPR_WARNING)
 #  pragma clang diagnostic push
 #  pragma clang diagnostic ignored "-Wenum-constexpr-conversion"
 #endif
@@ -244,6 +250,7 @@ using refl::enum_to_name;
 using refl::name_to_enum;
 }  // namespace iguana
 
-#if IGUANA_COMPILER_CLANG && (__clang_major__ >= 17)
+#if defined(IGUANA_HAS_ENUM_CONSTEXPR_WARNING)
 #  pragma clang diagnostic pop
+#  undef IGUANA_HAS_ENUM_CONSTEXPR_WARNING
 #endif

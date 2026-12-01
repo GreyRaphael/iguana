@@ -367,7 +367,7 @@ TEST_CASE("json variant and strict RFC 8259 errors with offsets") {
 
   std::string s;
   CHECK(from_json(s, "\"a\nb\"").error().code == errc::unescaped_control_char);
-  CHECK(from_json(s, R"("\uD800")").error().code == errc::invalid_unicode_escape);
+  CHECK(from_json(s, "\"\\uD800\"").error().code == errc::invalid_unicode_escape);
 
   auto trail = from_json<json_test::address>(R"({"city":"A","zip":1} extra)");
   CHECK(!trail.has_value());

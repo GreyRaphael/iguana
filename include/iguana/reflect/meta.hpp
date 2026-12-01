@@ -191,7 +191,7 @@ struct meta {
       if constexpr (uses_descriptors) {
         [&]<size_t... Is>(std::index_sequence<Is...>) {
           ((arr[Is] = std::tuple_element_t<active_to_raw[Is],
-                                           descriptor_tuple_t>::name),
+                                           descriptor_tuple_t>::effective_name()),
            ...);
         }(std::make_index_sequence<count>{});
       }
@@ -225,7 +225,7 @@ struct meta {
 
     static consteval std::string_view compute_raw_name() noexcept {
       if constexpr (uses_descriptors) {
-        return std::tuple_element_t<raw_index, descriptor_tuple_t>::raw_name;
+        return std::tuple_element_t<raw_index, descriptor_tuple_t>::raw_name();
       }
       else {
         return auto_backend_t::template raw_name<raw_index>();
