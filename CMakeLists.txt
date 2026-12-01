@@ -1,8 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(iguana VERSION 2.0.0 LANGUAGES CXX)
 
-option(IGUANA_BUILD_TESTS "Build iguana unit tests" ON)
-option(IGUANA_BUILD_EXAMPLES "Build iguana examples" ON)
+string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" IGUANA_IS_TOP_LEVEL)
+option(IGUANA_BUILD_TESTS "Build iguana unit tests" ${IGUANA_IS_TOP_LEVEL})
+option(IGUANA_BUILD_EXAMPLES "Build iguana examples" ${IGUANA_IS_TOP_LEVEL})
+option(IGUANA_BUILD_BENCHMARKS "Build iguana benchmarks" OFF)
 option(IGUANA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 add_library(iguana INTERFACE)
@@ -59,4 +61,9 @@ endif()
 if(IGUANA_BUILD_EXAMPLES)
     add_executable(basic_usage examples/basic_usage.cpp)
     iguana_configure_target(basic_usage)
+endif()
+
+if(IGUANA_BUILD_BENCHMARKS)
+    add_executable(bench_all benchmarks/bench_all.cpp)
+    iguana_configure_target(bench_all)
 endif()
