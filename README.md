@@ -84,3 +84,35 @@ cmake -B build-asan -G Ninja -DIGUANA_ENABLE_SANITIZERS=ON
 cmake --build build-asan
 ctest --test-dir build-asan --output-on-failure
 ```
+
+开启多协议性能基准测试：
+
+```bash
+cmake -B build-bench -DCMAKE_BUILD_TYPE=Release -DIGUANA_BUILD_BENCHMARKS=ON
+cmake --build build-bench -j
+./build-bench/bench_all
+```
+
+## CMake 集成
+
+方式一 — `add_subdirectory` / Git Submodule：
+
+```cmake
+add_subdirectory(third_party/iguana)
+target_link_libraries(your_app PRIVATE iguana::iguana)
+```
+
+方式二 — `FetchContent`：
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  iguana
+  GIT_REPOSITORY https://github.com/GreyRaphael/iguana.git
+  GIT_TAG v1.0.0
+)
+FetchContent_MakeAvailable(iguana)
+target_link_libraries(your_app PRIVATE iguana::iguana)
+```
+
+作为子项目引入时，`IGUANA_BUILD_TESTS` 与 `IGUANA_BUILD_EXAMPLES` 自动默认为 `OFF`；也可以直接从 [GitHub Releases](https://github.com/GreyRaphael/iguana/releases) 下载 `iguana-v1.0.0-headers.tar.gz` / `.zip` 解压至项目 `third_party/`，通过 `-Ithird_party` 零 CMake 引入 `#include "iguana/iguana.hpp"`。
