@@ -60,6 +60,33 @@ template <typename Buffer>
   return {};
 }
 
+template <typename T, size_t I>
+consteval auto make_compact_msgpack_key() noexcept {
+  constexpr std::string_view name = refl::meta<T>::names[I];
+  constexpr size_t len = name.size();
+  constexpr size_t hdr_len = (len <= 31u) ? 1u : (len <= 0xFFu) ? 2u : 3u;
+  std::array<uint8_t, hdr_len + len> arr{};
+  if constexpr (len <= 31u) {
+    arr[0] = static_cast<uint8_t>(0xA0u | len);
+  }
+  else if constexpr (len <= 0xFFu) {
+    arr[0] = 0xD9u;
+    arr[1] = static_cast<uint8_t>(len);
+  }
+  else {
+    arr[0] = 0xDAu;
+    arr[1] = static_cast<uint8_t>((len >> 8u) & 0xFFu);
+    arr[2] = static_cast<uint8_t>(len & 0xFFu);
+  }
+  for (size_t k = 0; k < len; ++k) {
+    arr[hdr_len + k] = static_cast<uint8_t>(name[k]);
+  }
+  return arr;
+}
+
+template <typename T, size_t I>
+inline constexpr auto compact_msgpack_key = make_compact_msgpack_key<T, I>();
+
 template <bool AsBinary = false, typename T = int, typename Buffer = std::string>
 [[nodiscard]] expected<void, error> write_msgpack_value(
     codec::byte_sink<Buffer>& sink, const T& val, const write_options& opts);
@@ -211,10 +238,17 @@ template <bool AsBinary, typename T, typename Buffer>
       if (auto h = write_map_header(sink, N); !h) return h;
       return refl::for_each_field(
           val, [&](const auto& field, auto info) -> expected<void, error> {
+            constexpr size_t I = decltype(info)::index;
             constexpr bool is_bin =
                 decltype(info)::template has_attr<refl::binary_t>;
-            if (auto kr = write_msgpack_str<U>(sink, info.name); !kr) {
-              return kr;
+            if constexpr (refl::meta<U>::names[I].size() <= 65535u) {
+              constexpr auto& key = compact_msgpack_key<U, I>;
+              sink.append_bytes(key.data(), key.size());
+            }
+            else {
+              if (auto kr = write_msgpack_str<U>(sink, info.name); !kr) {
+                return kr;
+              }
             }
             return write_msgpack_value<is_bin>(sink, field, opts);
           });

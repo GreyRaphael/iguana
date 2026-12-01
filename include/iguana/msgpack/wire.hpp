@@ -4,7 +4,9 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <string_view>
 #include <type_traits>
 
 #include "iguana/codec/cursor.hpp"
@@ -184,95 +186,193 @@ struct decoded_int {
   uint64_t u{0};
 };
 
-[[nodiscard]] inline expected<decoded_int, error> read_any_int(
-    codec::binary_cursor& cur) noexcept {
-  const size_t off = cur.offset();
-  auto tag_res = cur.read_u8();
-  if (!tag_res) return unexpected<error>(tag_res.error());
-  const uint8_t b = *tag_res;
+template <typename T>
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_read_be(const std::byte*& p,
+                                                   const std::byte* end,
+                                                   T& out) noexcept {
+  if (static_cast<size_t>(end - p) < sizeof(T)) [[unlikely]] {
+    return false;
+  }
+  T val{};
+  std::memcpy(&val, p, sizeof(T));
+  p += sizeof(T);
+  out = iguana::detail::from_big_endian(val);
+  return true;
+}
 
-  if (b <= 0x7Fu) {
-    return decoded_int{false, 0, b};
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_read_any_int(
+    const std::byte*& p, const std::byte* end, decoded_int& out, errc& err,
+    const std::byte*& err_pos, std::string_view& err_msg) noexcept {
+  if (p >= end) [[unlikely]] {
+    err = errc::truncated_data;
+    err_pos = p;
+    err_msg = "unexpected end of binary input";
+    return false;
+  }
+  const std::byte* start = p;
+  const uint8_t b = std::to_integer<uint8_t>(*p++);
+
+  if (b <= 0x7Fu) [[likely]] {
+    out = decoded_int{false, 0, b};
+    return true;
   }
   if (b >= 0xE0u) {
-    return decoded_int{true, static_cast<int8_t>(b), 0};
+    out = decoded_int{true, static_cast<int8_t>(b), 0};
+    return true;
   }
   switch (b) {
     case 0xC1u:
-      return make_error(errc::invalid_msgpack_type, off,
-                        "unused MessagePack format byte 0xC1");
+      err = errc::invalid_msgpack_type;
+      err_pos = start;
+      err_msg = "unused MessagePack format byte 0xC1";
+      return false;
     case 0xCCu: {
-      auto v = cur.read_u8();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{false, 0, *v};
+      if (p >= end) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "unexpected end of binary input";
+        return false;
+      }
+      out = decoded_int{false, 0, std::to_integer<uint8_t>(*p++)};
+      return true;
     }
     case 0xCDu: {
-      auto v = cur.read_be<uint16_t>();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{false, 0, *v};
+      uint16_t v = 0;
+      if (!try_read_be(p, end, v)) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "truncated big-endian value";
+        return false;
+      }
+      out = decoded_int{false, 0, v};
+      return true;
     }
     case 0xCEu: {
-      auto v = cur.read_be<uint32_t>();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{false, 0, *v};
+      uint32_t v = 0;
+      if (!try_read_be(p, end, v)) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "truncated big-endian value";
+        return false;
+      }
+      out = decoded_int{false, 0, v};
+      return true;
     }
     case 0xCFu: {
-      auto v = cur.read_be<uint64_t>();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{false, 0, *v};
+      uint64_t v = 0;
+      if (!try_read_be(p, end, v)) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "truncated big-endian value";
+        return false;
+      }
+      out = decoded_int{false, 0, v};
+      return true;
     }
     case 0xD0u: {
-      auto v = cur.read_be<int8_t>();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{true, *v, 0};
+      if (p >= end) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "unexpected end of binary input";
+        return false;
+      }
+      out = decoded_int{true, static_cast<int8_t>(std::to_integer<uint8_t>(*p++)),
+                        0};
+      return true;
     }
     case 0xD1u: {
-      auto v = cur.read_be<int16_t>();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{true, *v, 0};
+      int16_t v = 0;
+      if (!try_read_be(p, end, v)) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "truncated big-endian value";
+        return false;
+      }
+      out = decoded_int{true, v, 0};
+      return true;
     }
     case 0xD2u: {
-      auto v = cur.read_be<int32_t>();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{true, *v, 0};
+      int32_t v = 0;
+      if (!try_read_be(p, end, v)) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "truncated big-endian value";
+        return false;
+      }
+      out = decoded_int{true, v, 0};
+      return true;
     }
     case 0xD3u: {
-      auto v = cur.read_be<int64_t>();
-      if (!v) return unexpected<error>(v.error());
-      return decoded_int{true, *v, 0};
+      int64_t v = 0;
+      if (!try_read_be(p, end, v)) [[unlikely]] {
+        err = errc::truncated_data;
+        err_pos = p;
+        err_msg = "truncated big-endian value";
+        return false;
+      }
+      out = decoded_int{true, v, 0};
+      return true;
     }
     default:
-      return make_error(errc::type_mismatch, off,
-                        "expected MessagePack integer");
+      err = errc::type_mismatch;
+      err_pos = start;
+      err_msg = "expected MessagePack integer";
+      return false;
   }
+}
+
+[[nodiscard]] inline expected<decoded_int, error> read_any_int(
+    codec::binary_cursor& cur) noexcept {
+  const std::byte* p = cur.cur();
+  const std::byte* err_pos = p;
+  decoded_int out{};
+  errc err{};
+  std::string_view msg{};
+  if (!try_read_any_int(p, cur.end(), out, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  cur.restore(p);
+  return out;
 }
 
 template <typename IntT>
 [[nodiscard]] inline expected<void, error> read_int_checked(
     codec::binary_cursor& cur, IntT& out) noexcept {
-  const size_t off = cur.offset();
-  auto r = read_any_int(cur);
-  if (!r) return unexpected<error>(r.error());
+  const std::byte* p = cur.cur();
+  const std::byte* start = p;
+  const std::byte* err_pos = p;
+  decoded_int r{};
+  errc err{};
+  std::string_view msg{};
+  if (!try_read_any_int(p, cur.end(), r, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  cur.restore(p);
   using U = std::remove_cvref_t<IntT>;
 
-  if (r->is_signed && r->s < 0) {
+  if (r.is_signed && r.s < 0) {
     if constexpr (std::is_unsigned_v<U>) {
-      return make_error(errc::number_out_of_range, off,
+      return make_error(errc::number_out_of_range,
+                        static_cast<size_t>(start - cur.begin()),
                         "negative integer for unsigned target");
     }
     else {
-      if (r->s < static_cast<int64_t>(std::numeric_limits<U>::min())) {
-        return make_error(errc::number_out_of_range, off,
+      if (r.s < static_cast<int64_t>(std::numeric_limits<U>::min())) {
+        return make_error(errc::number_out_of_range,
+                          static_cast<size_t>(start - cur.begin()),
                           "signed integer underflow");
       }
-      out = static_cast<U>(r->s);
+      out = static_cast<U>(r.s);
       return {};
     }
   }
   else {
-    const uint64_t uv = r->is_signed ? static_cast<uint64_t>(r->s) : r->u;
+    const uint64_t uv = r.is_signed ? static_cast<uint64_t>(r.s) : r.u;
     if (uv > static_cast<uint64_t>(std::numeric_limits<U>::max())) {
-      return make_error(errc::number_out_of_range, off,
+      return make_error(errc::number_out_of_range,
+                        static_cast<size_t>(start - cur.begin()),
                         "integer value out of range");
     }
     out = static_cast<U>(uv);
@@ -283,126 +383,222 @@ template <typename IntT>
 template <typename FloatT>
 [[nodiscard]] inline expected<void, error> read_float_value(
     codec::binary_cursor& cur, FloatT& out) noexcept {
-  const size_t off = cur.offset();
-  auto tag_res = cur.peek_u8();
-  if (!tag_res) return unexpected<error>(tag_res.error());
-  const uint8_t b = *tag_res;
-  if (b == 0xC1u) {
-    return make_error(errc::invalid_msgpack_type, off,
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  if (p >= end) [[unlikely]] {
+    return cur.make_err(errc::truncated_data, "unexpected end of binary input");
+  }
+  const std::byte* start = p;
+  const uint8_t b = std::to_integer<uint8_t>(*p);
+  if (b == 0xC1u) [[unlikely]] {
+    return make_error(errc::invalid_msgpack_type,
+                      static_cast<size_t>(start - cur.begin()),
                       "unused MessagePack format byte 0xC1");
   }
   if (b == 0xCAu) {
-    (void)cur.read_u8();
-    auto raw = cur.read_be<uint32_t>();
-    if (!raw) return unexpected<error>(raw.error());
-    out = static_cast<FloatT>(std::bit_cast<float>(*raw));
+    ++p;
+    uint32_t raw = 0;
+    if (!try_read_be(p, end, raw)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    cur.restore(p);
+    out = static_cast<FloatT>(std::bit_cast<float>(raw));
     return {};
   }
   if (b == 0xCBu) {
-    (void)cur.read_u8();
-    auto raw = cur.read_be<uint64_t>();
-    if (!raw) return unexpected<error>(raw.error());
-    out = static_cast<FloatT>(std::bit_cast<double>(*raw));
+    ++p;
+    uint64_t raw = 0;
+    if (!try_read_be(p, end, raw)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    cur.restore(p);
+    out = static_cast<FloatT>(std::bit_cast<double>(raw));
     return {};
   }
-  auto iv = read_any_int(cur);
-  if (!iv) {
-    return make_error(errc::type_mismatch, off,
+  decoded_int iv{};
+  errc err{};
+  const std::byte* err_pos = p;
+  std::string_view msg{};
+  if (!try_read_any_int(p, end, iv, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(errc::type_mismatch,
+                      static_cast<size_t>(start - cur.begin()),
                       "expected MessagePack float or number");
   }
-  out = iv->is_signed ? static_cast<FloatT>(iv->s)
-                      : static_cast<FloatT>(iv->u);
+  cur.restore(p);
+  out = iv.is_signed ? static_cast<FloatT>(iv.s) : static_cast<FloatT>(iv.u);
   return {};
+}
+
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_read_str_len(
+    const std::byte*& p, const std::byte* end, size_t& out_len, errc& err,
+    const std::byte*& err_pos, std::string_view& err_msg) noexcept {
+  if (p >= end) [[unlikely]] {
+    err = errc::truncated_data;
+    err_pos = p;
+    err_msg = "unexpected end of binary input";
+    return false;
+  }
+  const std::byte* start = p;
+  const uint8_t b = std::to_integer<uint8_t>(*p++);
+  if ((b & 0xE0u) == 0xA0u) [[likely]] {
+    out_len = static_cast<size_t>(b & 0x1Fu);
+    return true;
+  }
+  if (b == 0xD9u) {
+    if (p >= end) [[unlikely]] {
+      err = errc::truncated_data;
+      err_pos = p;
+      err_msg = "unexpected end of binary input";
+      return false;
+    }
+    out_len = static_cast<size_t>(std::to_integer<uint8_t>(*p++));
+    return true;
+  }
+  if (b == 0xDAu) {
+    uint16_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      err = errc::truncated_data;
+      err_pos = p;
+      err_msg = "truncated big-endian value";
+      return false;
+    }
+    out_len = static_cast<size_t>(n);
+    return true;
+  }
+  if (b == 0xDBu) {
+    uint32_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      err = errc::truncated_data;
+      err_pos = p;
+      err_msg = "truncated big-endian value";
+      return false;
+    }
+    out_len = static_cast<size_t>(n);
+    return true;
+  }
+  if (b == 0xC1u) {
+    err = errc::invalid_msgpack_type;
+    err_pos = start;
+    err_msg = "unused MessagePack format byte 0xC1";
+    return false;
+  }
+  err = errc::type_mismatch;
+  err_pos = start;
+  err_msg = "expected MessagePack string";
+  return false;
 }
 
 [[nodiscard]] inline expected<size_t, error> read_str_len(
     codec::binary_cursor& cur) noexcept {
-  const size_t off = cur.offset();
-  auto b_res = cur.read_u8();
-  if (!b_res) return unexpected<error>(b_res.error());
-  const uint8_t b = *b_res;
-  if ((b & 0xE0u) == 0xA0u) {
-    return static_cast<size_t>(b & 0x1Fu);
+  const std::byte* p = cur.cur();
+  const std::byte* err_pos = p;
+  size_t len = 0;
+  errc err{};
+  std::string_view msg{};
+  if (!try_read_str_len(p, cur.end(), len, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
   }
-  if (b == 0xD9u) {
-    auto n = cur.read_u8();
-    if (!n) return unexpected<error>(n.error());
-    return static_cast<size_t>(*n);
-  }
-  if (b == 0xDAu) {
-    auto n = cur.read_be<uint16_t>();
-    if (!n) return unexpected<error>(n.error());
-    return static_cast<size_t>(*n);
-  }
-  if (b == 0xDBu) {
-    auto n = cur.read_be<uint32_t>();
-    if (!n) return unexpected<error>(n.error());
-    return static_cast<size_t>(*n);
-  }
-  if (b == 0xC1u) {
-    return make_error(errc::invalid_msgpack_type, off,
-                      "unused MessagePack format byte 0xC1");
-  }
-  return make_error(errc::type_mismatch, off, "expected MessagePack string");
+  cur.restore(p);
+  return len;
 }
 
 [[nodiscard]] inline expected<size_t, error> read_bin_len(
     codec::binary_cursor& cur) noexcept {
-  const size_t off = cur.offset();
-  auto b_res = cur.read_u8();
-  if (!b_res) return unexpected<error>(b_res.error());
-  const uint8_t b = *b_res;
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  if (p >= end) [[unlikely]] {
+    return cur.make_err(errc::truncated_data, "unexpected end of binary input");
+  }
+  const std::byte* start = p;
+  const uint8_t b = std::to_integer<uint8_t>(*p++);
   if (b == 0xC4u) {
-    auto n = cur.read_u8();
-    if (!n) return unexpected<error>(n.error());
-    return static_cast<size_t>(*n);
+    if (p >= end) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data,
+                          "unexpected end of binary input");
+    }
+    const size_t n = static_cast<size_t>(std::to_integer<uint8_t>(*p++));
+    cur.restore(p);
+    return n;
   }
   if (b == 0xC5u) {
-    auto n = cur.read_be<uint16_t>();
-    if (!n) return unexpected<error>(n.error());
-    return static_cast<size_t>(*n);
+    uint16_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    cur.restore(p);
+    return static_cast<size_t>(n);
   }
   if (b == 0xC6u) {
-    auto n = cur.read_be<uint32_t>();
-    if (!n) return unexpected<error>(n.error());
-    return static_cast<size_t>(*n);
+    uint32_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    cur.restore(p);
+    return static_cast<size_t>(n);
   }
+  cur.restore(p);
   if (b == 0xC1u) {
-    return make_error(errc::invalid_msgpack_type, off,
+    return make_error(errc::invalid_msgpack_type,
+                      static_cast<size_t>(start - cur.begin()),
                       "unused MessagePack format byte 0xC1");
   }
-  return make_error(errc::type_mismatch, off, "expected MessagePack binary");
+  return make_error(errc::type_mismatch,
+                    static_cast<size_t>(start - cur.begin()),
+                    "expected MessagePack binary");
 }
 
 [[nodiscard]] inline expected<size_t, error> read_array_len(
     codec::binary_cursor& cur) noexcept {
-  const size_t off = cur.offset();
-  auto b_res = cur.read_u8();
-  if (!b_res) return unexpected<error>(b_res.error());
-  const uint8_t b = *b_res;
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  if (p >= end) [[unlikely]] {
+    return cur.make_err(errc::truncated_data, "unexpected end of binary input");
+  }
+  const std::byte* start = p;
+  const uint8_t b = std::to_integer<uint8_t>(*p++);
   size_t len = 0;
-  if ((b & 0xF0u) == 0x90u) {
+  if ((b & 0xF0u) == 0x90u) [[likely]] {
     len = static_cast<size_t>(b & 0x0Fu);
   }
   else if (b == 0xDCu) {
-    auto n = cur.read_be<uint16_t>();
-    if (!n) return unexpected<error>(n.error());
-    len = static_cast<size_t>(*n);
+    uint16_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    len = static_cast<size_t>(n);
   }
   else if (b == 0xDDu) {
-    auto n = cur.read_be<uint32_t>();
-    if (!n) return unexpected<error>(n.error());
-    len = static_cast<size_t>(*n);
+    uint32_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    len = static_cast<size_t>(n);
   }
   else if (b == 0xC1u) {
-    return make_error(errc::invalid_msgpack_type, off,
+    cur.restore(p);
+    return make_error(errc::invalid_msgpack_type,
+                      static_cast<size_t>(start - cur.begin()),
                       "unused MessagePack format byte 0xC1");
   }
   else {
-    return make_error(errc::type_mismatch, off, "expected MessagePack array");
+    cur.restore(p);
+    return make_error(errc::type_mismatch,
+                      static_cast<size_t>(start - cur.begin()),
+                      "expected MessagePack array");
   }
-  if (len > cur.remaining()) {
-    return make_error(errc::truncated_data, off,
+  cur.restore(p);
+  if (len > static_cast<size_t>(end - p)) [[unlikely]] {
+    return make_error(errc::truncated_data,
+                      static_cast<size_t>(start - cur.begin()),
                       "MessagePack array length exceeds remaining bytes");
   }
   return len;
@@ -410,33 +606,49 @@ template <typename FloatT>
 
 [[nodiscard]] inline expected<size_t, error> read_map_len(
     codec::binary_cursor& cur) noexcept {
-  const size_t off = cur.offset();
-  auto b_res = cur.read_u8();
-  if (!b_res) return unexpected<error>(b_res.error());
-  const uint8_t b = *b_res;
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  if (p >= end) [[unlikely]] {
+    return cur.make_err(errc::truncated_data, "unexpected end of binary input");
+  }
+  const std::byte* start = p;
+  const uint8_t b = std::to_integer<uint8_t>(*p++);
   size_t len = 0;
-  if ((b & 0xF0u) == 0x80u) {
+  if ((b & 0xF0u) == 0x80u) [[likely]] {
     len = static_cast<size_t>(b & 0x0Fu);
   }
   else if (b == 0xDEu) {
-    auto n = cur.read_be<uint16_t>();
-    if (!n) return unexpected<error>(n.error());
-    len = static_cast<size_t>(*n);
+    uint16_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    len = static_cast<size_t>(n);
   }
   else if (b == 0xDFu) {
-    auto n = cur.read_be<uint32_t>();
-    if (!n) return unexpected<error>(n.error());
-    len = static_cast<size_t>(*n);
+    uint32_t n = 0;
+    if (!try_read_be(p, end, n)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(errc::truncated_data, "truncated big-endian value");
+    }
+    len = static_cast<size_t>(n);
   }
   else if (b == 0xC1u) {
-    return make_error(errc::invalid_msgpack_type, off,
+    cur.restore(p);
+    return make_error(errc::invalid_msgpack_type,
+                      static_cast<size_t>(start - cur.begin()),
                       "unused MessagePack format byte 0xC1");
   }
   else {
-    return make_error(errc::type_mismatch, off, "expected MessagePack map");
+    cur.restore(p);
+    return make_error(errc::type_mismatch,
+                      static_cast<size_t>(start - cur.begin()),
+                      "expected MessagePack map");
   }
-  if (len > cur.remaining() / 2u) {
-    return make_error(errc::truncated_data, off,
+  cur.restore(p);
+  if (len > static_cast<size_t>(end - p) / 2u) [[unlikely]] {
+    return make_error(errc::truncated_data,
+                      static_cast<size_t>(start - cur.begin()),
                       "MessagePack map length exceeds remaining bytes");
   }
   return len;

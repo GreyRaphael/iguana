@@ -54,18 +54,21 @@ template <bool AsBinary, typename T>
     return codec::invoke_custom_reader<format>(val, cur, opts);
   }
   else if constexpr (bool_type<U>) {
-    const size_t off = cur.offset();
-    auto b_res = cur.read_u8();
-    if (!b_res) return unexpected<error>(b_res.error());
-    if (*b_res == 0xC3u) {
+    const std::byte* p = cur.cur();
+    const uint8_t b = std::to_integer<uint8_t>(*p);
+    if (b == 0xC3u) {
+      cur.restore(p + 1);
       val = true;
       return {};
     }
-    if (*b_res == 0xC2u) {
+    if (b == 0xC2u) {
+      cur.restore(p + 1);
       val = false;
       return {};
     }
-    if (*b_res == 0xC1u) {
+    const size_t off = cur.offset();
+    cur.restore(p + 1);
+    if (b == 0xC1u) {
       return make_error(errc::invalid_msgpack_type, off,
                         "unused MessagePack format byte 0xC1");
     }
@@ -151,6 +154,25 @@ template <bool AsBinary, typename T>
     }
   }
   else if constexpr (string_like<U>) {
+    const std::byte* p = cur.cur();
+    const std::byte* const end = cur.end();
+    if constexpr (!AsBinary) {
+      const uint8_t b = std::to_integer<uint8_t>(*p);
+      if ((b & 0xE0u) == 0xA0u) [[likely]] {
+        const size_t len = static_cast<size_t>(b & 0x1Fu);
+        if (static_cast<size_t>(end - (p + 1)) >= len) [[likely]] {
+          const std::string_view sv(reinterpret_cast<const char*>(p + 1), len);
+          cur.restore(p + 1 + len);
+          if constexpr (string_view_type<U>) {
+            val = sv;
+          }
+          else {
+            val.assign(sv);
+          }
+          return {};
+        }
+      }
+    }
     auto len_res = [&]() noexcept {
       if constexpr (AsBinary) {
         return read_bin_len(cur);
@@ -369,10 +391,25 @@ template <bool AsBinary, typename T>
 
       for (size_t i = 0; i < *len_res; ++i) {
         const size_t key_off = cur.offset();
-        auto klen = read_str_len(cur);
-        if (!klen) return unexpected<error>(klen.error());
-        auto ksv = cur.read_sv(*klen);
-        if (!ksv) return unexpected<error>(ksv.error());
+        const std::byte* kp = cur.cur();
+        const std::byte* const kend = cur.end();
+        std::string_view ksv{};
+        if (kp < kend && (std::to_integer<uint8_t>(*kp) & 0xE0u) == 0xA0u &&
+            static_cast<size_t>(kend - (kp + 1)) >=
+                static_cast<size_t>(std::to_integer<uint8_t>(*kp) & 0x1Fu))
+            [[likely]] {
+          const size_t klen =
+              static_cast<size_t>(std::to_integer<uint8_t>(*kp) & 0x1Fu);
+          ksv = std::string_view(reinterpret_cast<const char*>(kp + 1), klen);
+          cur.restore(kp + 1 + klen);
+        }
+        else {
+          auto klen = read_str_len(cur);
+          if (!klen) return unexpected<error>(klen.error());
+          auto ksv_res = cur.read_sv(*klen);
+          if (!ksv_res) return unexpected<error>(ksv_res.error());
+          ksv = *ksv_res;
+        }
 
         if constexpr (N == 0) {
           if (!opts.allow_unknown_fields) {
@@ -385,7 +422,7 @@ template <bool AsBinary, typename T>
         }
         else {
           auto dr = refl::dispatch_by_name_with_hint(
-              val, *ksv, hint_idx,
+              val, ksv, hint_idx,
               [&](auto& field, auto info) -> expected<void, error> {
                 if constexpr (has_req) {
                   seen[decltype(info)::index] = true;

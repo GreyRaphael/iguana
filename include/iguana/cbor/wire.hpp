@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 
 #include "iguana/codec/cursor.hpp"
 #include "iguana/codec/sink.hpp"
+#include "iguana/core/config.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
 
@@ -187,100 +189,213 @@ inline void write_float_deterministic(codec::byte_sink<Buffer>& sink,
   }
 }
 
-[[nodiscard]] inline expected<cbor_head, error> read_head(
-    codec::binary_cursor& cur) noexcept {
-  const size_t off = cur.offset();
-  auto ib_res = cur.read_u8();
-  if (!ib_res) return unexpected<error>(ib_res.error());
-  const uint8_t ib = *ib_res;
+template <typename T>
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_read_be(const std::byte*& p,
+                                                   const std::byte* end,
+                                                   T& out) noexcept {
+  if (static_cast<size_t>(end - p) < sizeof(T)) [[unlikely]] {
+    return false;
+  }
+  T val{};
+  std::memcpy(&val, p, sizeof(T));
+  p += sizeof(T);
+  out = iguana::detail::from_big_endian(val);
+  return true;
+}
+
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_read_head(
+    const std::byte*& p, const std::byte* end, cbor_head& out, errc& err,
+    const std::byte*& err_pos, std::string_view& err_msg) noexcept {
+  if (p >= end) [[unlikely]] {
+    err = errc::truncated_data;
+    err_pos = p;
+    err_msg = "unexpected end of binary input";
+    return false;
+  }
+  const std::byte* start = p;
+  const uint8_t ib = std::to_integer<uint8_t>(*p++);
   const uint8_t major = static_cast<uint8_t>(ib >> 5);
   const uint8_t ai = static_cast<uint8_t>(ib & 0x1Fu);
 
-  if (ai <= 23u) {
-    return cbor_head{major, ai, static_cast<uint64_t>(ai), false};
+  if (ai <= 23u) [[likely]] {
+    out = cbor_head{major, ai, static_cast<uint64_t>(ai), false};
+    return true;
   }
   if (ai == 24u) {
-    auto v = cur.read_u8();
-    if (!v) return unexpected<error>(v.error());
-    if (major == 7u && *v < 32u) {
-      return make_error(errc::invalid_cbor_header, off,
-                        "invalid two-byte CBOR simple value < 32");
+    if (p >= end) [[unlikely]] {
+      err = errc::truncated_data;
+      err_pos = p;
+      err_msg = "unexpected end of binary input";
+      return false;
     }
-    return cbor_head{major, ai, static_cast<uint64_t>(*v), false};
+    const uint8_t v = std::to_integer<uint8_t>(*p++);
+    if (major == 7u && v < 32u) [[unlikely]] {
+      err = errc::invalid_cbor_header;
+      err_pos = start;
+      err_msg = "invalid two-byte CBOR simple value < 32";
+      return false;
+    }
+    out = cbor_head{major, ai, static_cast<uint64_t>(v), false};
+    return true;
   }
   if (ai == 25u) {
-    auto v = cur.read_be<uint16_t>();
-    if (!v) return unexpected<error>(v.error());
-    return cbor_head{major, ai, static_cast<uint64_t>(*v), false};
+    uint16_t v = 0;
+    if (!try_read_be(p, end, v)) [[unlikely]] {
+      err = errc::truncated_data;
+      err_pos = p;
+      err_msg = "truncated big-endian value";
+      return false;
+    }
+    out = cbor_head{major, ai, static_cast<uint64_t>(v), false};
+    return true;
   }
   if (ai == 26u) {
-    auto v = cur.read_be<uint32_t>();
-    if (!v) return unexpected<error>(v.error());
-    return cbor_head{major, ai, static_cast<uint64_t>(*v), false};
+    uint32_t v = 0;
+    if (!try_read_be(p, end, v)) [[unlikely]] {
+      err = errc::truncated_data;
+      err_pos = p;
+      err_msg = "truncated big-endian value";
+      return false;
+    }
+    out = cbor_head{major, ai, static_cast<uint64_t>(v), false};
+    return true;
   }
   if (ai == 27u) {
-    auto v = cur.read_be<uint64_t>();
-    if (!v) return unexpected<error>(v.error());
-    return cbor_head{major, ai, *v, false};
+    uint64_t v = 0;
+    if (!try_read_be(p, end, v)) [[unlikely]] {
+      err = errc::truncated_data;
+      err_pos = p;
+      err_msg = "truncated big-endian value";
+      return false;
+    }
+    out = cbor_head{major, ai, v, false};
+    return true;
   }
   if (ai == 31u) {
     if (major == 7u) {
-      return make_error(errc::invalid_cbor_break, off,
-                        "unexpected CBOR break code 0xFF");
+      err = errc::invalid_cbor_break;
+      err_pos = start;
+      err_msg = "unexpected CBOR break code 0xFF";
+      return false;
     }
     if (major >= 2u && major <= 5u) {
-      return cbor_head{major, ai, 0u, true};
+      out = cbor_head{major, ai, 0u, true};
+      return true;
     }
-    return make_error(errc::invalid_cbor_header, off,
-                      "indefinite length not allowed for CBOR major type");
+    err = errc::invalid_cbor_header;
+    err_pos = start;
+    err_msg = "indefinite length not allowed for CBOR major type";
+    return false;
   }
-  return make_error(errc::invalid_cbor_header, off,
-                    "reserved CBOR additional info (28..30)");
+  err = errc::invalid_cbor_header;
+  err_pos = start;
+  err_msg = "reserved CBOR additional info (28..30)";
+  return false;
+}
+
+[[nodiscard]] inline expected<cbor_head, error> read_head(
+    codec::binary_cursor& cur) noexcept {
+  const std::byte* p = cur.cur();
+  const std::byte* err_pos = p;
+  cbor_head h{};
+  errc err{};
+  std::string_view msg{};
+  if (!try_read_head(p, cur.end(), h, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  cur.restore(p);
+  return h;
+}
+
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_skip_semantic_tags(
+    const std::byte*& p, const std::byte* end, uint32_t max_depth, errc& err,
+    const std::byte*& err_pos, std::string_view& err_msg) noexcept {
+  if (p < end && (std::to_integer<uint8_t>(*p) >> 5) != 6u) [[likely]] {
+    return true;
+  }
+  uint32_t tags = 0;
+  while (p < end) {
+    if ((std::to_integer<uint8_t>(*p) >> 5) != 6u) {
+      return true;
+    }
+    ++tags;
+    if (tags > max_depth) {
+      err = errc::max_depth_exceeded;
+      err_pos = p;
+      err_msg = "CBOR semantic tag depth exceeded max_depth";
+      return false;
+    }
+    cbor_head h{};
+    if (!try_read_head(p, end, h, err, err_pos, err_msg)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 [[nodiscard]] inline expected<void, error> skip_semantic_tags(
     codec::binary_cursor& cur, uint32_t max_depth) noexcept {
-  uint32_t tags = 0;
-  while (!cur.eof()) {
-    auto p = cur.peek_u8();
-    if (!p) return unexpected<error>(p.error());
-    if ((*p >> 5) != 6u) {
-      return {};
-    }
-    ++tags;
-    if (tags > max_depth) {
-      return cur.make_err(errc::max_depth_exceeded,
-                          "CBOR semantic tag depth exceeded max_depth");
-    }
-    auto h = read_head(cur);
-    if (!h) return unexpected<error>(h.error());
+  const std::byte* p = cur.cur();
+  const std::byte* err_pos = p;
+  errc err{};
+  std::string_view msg{};
+  if (!try_skip_semantic_tags(p, cur.end(), max_depth, err, err_pos, msg))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
   }
+  cur.restore(p);
   return {};
 }
 
 [[nodiscard]] inline expected<bool, error> peek_is_null_or_undef(
     codec::binary_cursor& cur, uint32_t max_depth) noexcept {
-  if (auto t = skip_semantic_tags(cur, max_depth); !t) {
-    return unexpected<error>(t.error());
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  const std::byte* err_pos = p;
+  errc err{};
+  std::string_view msg{};
+  if (!try_skip_semantic_tags(p, end, max_depth, err, err_pos, msg))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
   }
-  auto p = cur.peek_u8();
-  if (!p) return unexpected<error>(p.error());
-  return (*p == 0xF6u || *p == 0xF7u);
+  cur.restore(p);
+  if (p >= end) [[unlikely]] {
+    return cur.make_err(errc::truncated_data, "unexpected end of binary input");
+  }
+  const uint8_t b = std::to_integer<uint8_t>(*p);
+  return (b == 0xF6u || b == 0xF7u);
 }
 
 template <typename IntT>
 [[nodiscard]] inline expected<void, error> read_int_checked(
     codec::binary_cursor& cur, IntT& out, uint32_t max_depth) noexcept {
-  if (auto t = skip_semantic_tags(cur, max_depth); !t) return t;
-  const size_t off = cur.offset();
-  auto h_res = read_head(cur);
-  if (!h_res) return unexpected<error>(h_res.error());
-  const cbor_head& h = *h_res;
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  const std::byte* err_pos = p;
+  errc err{};
+  std::string_view msg{};
+  if (!try_skip_semantic_tags(p, end, max_depth, err, err_pos, msg))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  const std::byte* start = p;
+  cbor_head h{};
+  if (!try_read_head(p, end, h, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  cur.restore(p);
   using U = std::remove_cvref_t<IntT>;
 
   if (h.major == 0u) {
-    if (h.arg > static_cast<uint64_t>(std::numeric_limits<U>::max())) {
-      return make_error(errc::number_out_of_range, off,
+    if (h.arg > static_cast<uint64_t>(std::numeric_limits<U>::max()))
+        [[unlikely]] {
+      return make_error(errc::number_out_of_range,
+                        static_cast<size_t>(start - cur.begin()),
                         "CBOR unsigned integer out of range");
     }
     out = static_cast<U>(h.arg);
@@ -288,36 +403,54 @@ template <typename IntT>
   }
   if (h.major == 1u) {
     if constexpr (std::is_unsigned_v<U>) {
-      return make_error(errc::number_out_of_range, off,
+      return make_error(errc::number_out_of_range,
+                        static_cast<size_t>(start - cur.begin()),
                         "negative CBOR integer for unsigned target");
     }
     else {
       constexpr uint64_t kMaxNegArg =
           static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
-      if (h.arg > kMaxNegArg) {
-        return make_error(errc::number_out_of_range, off,
+      if (h.arg > kMaxNegArg) [[unlikely]] {
+        return make_error(errc::number_out_of_range,
+                          static_cast<size_t>(start - cur.begin()),
                           "CBOR negative integer underflows int64_t");
       }
       const int64_t s = static_cast<int64_t>(~h.arg);
-      if (s < static_cast<int64_t>(std::numeric_limits<U>::min())) {
-        return make_error(errc::number_out_of_range, off,
+      if (s < static_cast<int64_t>(std::numeric_limits<U>::min()))
+          [[unlikely]] {
+        return make_error(errc::number_out_of_range,
+                          static_cast<size_t>(start - cur.begin()),
                           "CBOR integer out of range for signed target");
       }
       out = static_cast<U>(s);
       return {};
     }
   }
-  return make_error(errc::type_mismatch, off, "expected CBOR integer");
+  return make_error(errc::type_mismatch,
+                    static_cast<size_t>(start - cur.begin()),
+                    "expected CBOR integer");
 }
 
 template <typename FloatT>
 [[nodiscard]] inline expected<void, error> read_float_value(
     codec::binary_cursor& cur, FloatT& out, uint32_t max_depth) noexcept {
-  if (auto t = skip_semantic_tags(cur, max_depth); !t) return t;
-  const size_t off = cur.offset();
-  auto h_res = read_head(cur);
-  if (!h_res) return unexpected<error>(h_res.error());
-  const cbor_head& h = *h_res;
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  const std::byte* err_pos = p;
+  errc err{};
+  std::string_view msg{};
+  if (!try_skip_semantic_tags(p, end, max_depth, err, err_pos, msg))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  const std::byte* start = p;
+  cbor_head h{};
+  if (!try_read_head(p, end, h, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  cur.restore(p);
 
   if (h.major == 7u) {
     if (h.ai == 25u) {
@@ -347,78 +480,127 @@ template <typename FloatT>
     }
     return {};
   }
-  return make_error(errc::type_mismatch, off,
+  return make_error(errc::type_mismatch,
+                    static_cast<size_t>(start - cur.begin()),
                     "expected CBOR floating-point or integer");
 }
 
 [[nodiscard]] inline expected<void, error> read_bool_value(
     codec::binary_cursor& cur, bool& out, uint32_t max_depth) noexcept {
-  if (auto t = skip_semantic_tags(cur, max_depth); !t) return t;
-  const size_t off = cur.offset();
-  auto h_res = read_head(cur);
-  if (!h_res) return unexpected<error>(h_res.error());
-  if (h_res->major == 7u && h_res->ai == 20u) {
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  const std::byte* err_pos = p;
+  errc err{};
+  std::string_view msg{};
+  if (!try_skip_semantic_tags(p, end, max_depth, err, err_pos, msg))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  const std::byte* start = p;
+  cbor_head h{};
+  if (!try_read_head(p, end, h, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  cur.restore(p);
+  if (h.major == 7u && h.ai == 20u) {
     out = false;
     return {};
   }
-  if (h_res->major == 7u && h_res->ai == 21u) {
+  if (h.major == 7u && h.ai == 21u) {
     out = true;
     return {};
   }
-  return make_error(errc::type_mismatch, off, "expected CBOR boolean");
+  return make_error(errc::type_mismatch,
+                    static_cast<size_t>(start - cur.begin()),
+                    "expected CBOR boolean");
 }
 
 [[nodiscard]] inline expected<std::string_view, error> read_definite_sv(
     codec::binary_cursor& cur, uint8_t expected_major,
     uint32_t max_depth) noexcept {
-  if (auto t = skip_semantic_tags(cur, max_depth); !t) {
-    return unexpected<error>(t.error());
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  const std::byte* err_pos = p;
+  errc err{};
+  std::string_view msg{};
+  if (!try_skip_semantic_tags(p, end, max_depth, err, err_pos, msg))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
   }
-  const size_t off = cur.offset();
-  auto h_res = read_head(cur);
-  if (!h_res) return unexpected<error>(h_res.error());
-  if (h_res->major != expected_major) {
+  const std::byte* start = p;
+  cbor_head h{};
+  if (!try_read_head(p, end, h, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  if (h.major != expected_major) [[unlikely]] {
+    cur.restore(p);
     return make_error(
-        errc::type_mismatch, off,
+        errc::type_mismatch, static_cast<size_t>(start - cur.begin()),
         expected_major == 2u ? "expected CBOR byte string"
                              : "expected CBOR text string");
   }
-  if (h_res->indefinite) {
+  if (h.indefinite) [[unlikely]] {
+    cur.restore(p);
     return make_error(
-        errc::type_mismatch, off,
+        errc::type_mismatch, static_cast<size_t>(start - cur.begin()),
         "cannot deserialize indefinite-length CBOR string into zero-copy view");
   }
-  if (h_res->arg > static_cast<uint64_t>(cur.remaining())) {
-    return make_error(errc::truncated_data, off,
+  if (h.arg > static_cast<uint64_t>(end - p)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(errc::truncated_data,
+                      static_cast<size_t>(start - cur.begin()),
                       "CBOR string length exceeds remaining bytes");
   }
-  return cur.read_sv(static_cast<size_t>(h_res->arg));
+  const size_t len = static_cast<size_t>(h.arg);
+  std::string_view sv(reinterpret_cast<const char*>(p), len);
+  cur.restore(p + len);
+  return sv;
 }
 
 template <typename AppendFn>
 [[nodiscard]] inline expected<void, error> read_string_or_bytes(
     codec::binary_cursor& cur, uint8_t expected_major, uint32_t max_depth,
     AppendFn&& append_sv) {
-  if (auto t = skip_semantic_tags(cur, max_depth); !t) return t;
-  const size_t off = cur.offset();
-  auto h_res = read_head(cur);
-  if (!h_res) return unexpected<error>(h_res.error());
-  if (h_res->major != expected_major) {
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  const std::byte* err_pos = p;
+  errc err{};
+  std::string_view msg{};
+  if (!try_skip_semantic_tags(p, end, max_depth, err, err_pos, msg))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  const std::byte* start = p;
+  cbor_head h{};
+  if (!try_read_head(p, end, h, err, err_pos, msg)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()), msg);
+  }
+  if (h.major != expected_major) [[unlikely]] {
+    cur.restore(p);
     return make_error(
-        errc::type_mismatch, off,
+        errc::type_mismatch, static_cast<size_t>(start - cur.begin()),
         expected_major == 2u ? "expected CBOR byte string"
                              : "expected CBOR text string");
   }
-  if (!h_res->indefinite) {
-    if (h_res->arg > static_cast<uint64_t>(cur.remaining())) {
-      return make_error(errc::truncated_data, off,
+  if (!h.indefinite) [[likely]] {
+    if (h.arg > static_cast<uint64_t>(end - p)) [[unlikely]] {
+      cur.restore(p);
+      return make_error(errc::truncated_data,
+                        static_cast<size_t>(start - cur.begin()),
                         "CBOR string length exceeds remaining bytes");
     }
-    auto sv = cur.read_sv(static_cast<size_t>(h_res->arg));
-    if (!sv) return unexpected<error>(sv.error());
-    append_sv(*sv);
+    const size_t len = static_cast<size_t>(h.arg);
+    append_sv(std::string_view(reinterpret_cast<const char*>(p), len));
+    cur.restore(p + len);
     return {};
   }
+  cur.restore(p);
 
   while (true) {
     auto next = cur.peek_u8();

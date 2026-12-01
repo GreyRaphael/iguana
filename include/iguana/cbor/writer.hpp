@@ -55,6 +55,34 @@ inline void write_cbor_text(codec::byte_sink<Buffer>& sink,
   write_cbor_bytes(sink, 3u, sv.data(), sv.size());
 }
 
+template <typename T, size_t I>
+consteval auto make_compact_cbor_key() noexcept {
+  constexpr std::string_view name = refl::meta<T>::names[I];
+  constexpr size_t len = name.size();
+  constexpr size_t hdr_len = (len <= 23u) ? 1u : (len <= 0xFFu) ? 2u : 3u;
+  std::array<uint8_t, hdr_len + len> arr{};
+  constexpr uint8_t major_bits = static_cast<uint8_t>(3u << 5);
+  if constexpr (len <= 23u) {
+    arr[0] = static_cast<uint8_t>(major_bits | len);
+  }
+  else if constexpr (len <= 0xFFu) {
+    arr[0] = static_cast<uint8_t>(major_bits | 24u);
+    arr[1] = static_cast<uint8_t>(len);
+  }
+  else {
+    arr[0] = static_cast<uint8_t>(major_bits | 25u);
+    arr[1] = static_cast<uint8_t>((len >> 8u) & 0xFFu);
+    arr[2] = static_cast<uint8_t>(len & 0xFFu);
+  }
+  for (size_t k = 0; k < len; ++k) {
+    arr[hdr_len + k] = static_cast<uint8_t>(name[k]);
+  }
+  return arr;
+}
+
+template <typename T, size_t I>
+inline constexpr auto compact_cbor_key = make_compact_cbor_key<T, I>();
+
 template <bool AsBinary = false, typename T = int, typename Buffer = std::string>
 [[nodiscard]] expected<void, error> write_cbor_value(
     codec::byte_sink<Buffer>& sink, const T& val, const write_options& opts);
@@ -214,9 +242,16 @@ template <bool AsBinary, typename T, typename Buffer>
       write_head(sink, 5u, static_cast<uint64_t>(N));
       return refl::for_each_field(
           val, [&](const auto& field, auto info) -> expected<void, error> {
+            constexpr size_t I = decltype(info)::index;
             constexpr bool is_bin =
                 decltype(info)::template has_attr<refl::binary_t>;
-            write_cbor_text(sink, info.name);
+            if constexpr (refl::meta<U>::names[I].size() <= 65535u) {
+              constexpr auto& key = compact_cbor_key<U, I>;
+              sink.append_bytes(key.data(), key.size());
+            }
+            else {
+              write_cbor_text(sink, info.name);
+            }
             return write_cbor_value<is_bin>(sink, field, opts);
           });
     }
