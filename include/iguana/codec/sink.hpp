@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -64,6 +65,15 @@ class string_sink {
     out_.append(count, ch);
   }
 
+  IGUANA_FORCE_INLINE char* ensure(size_t n) {
+    if (n > buf_size - pos_) [[unlikely]] {
+      flush();
+    }
+    return buf_ + pos_;
+  }
+
+  IGUANA_FORCE_INLINE void advance(size_t n) noexcept { pos_ += n; }
+
   void flush() {
     if (pos_ > 0) {
       out_.append(buf_, pos_);
@@ -78,7 +88,7 @@ class string_sink {
  private:
   static constexpr size_t buf_size = 512;
   std::string& out_;
-  char buf_[buf_size]{};
+  char buf_[buf_size];
   size_t pos_{0};
 };
 
@@ -89,33 +99,48 @@ class byte_sink {
   byte_sink(const byte_sink&) = delete;
   byte_sink& operator=(const byte_sink&) = delete;
 
+  ~byte_sink() { flush(); }
+
   void reserve(size_t cap) { out_.reserve(cap); }
 
   IGUANA_FORCE_INLINE void push_byte(uint8_t b) {
-    if constexpr (std::same_as<Buffer, std::string>) {
-      out_.push_back(static_cast<char>(b));
+    if (pos_ == buf_size) [[unlikely]] {
+      flush();
     }
-    else {
-      out_.push_back(static_cast<std::byte>(b));
-    }
+    buf_[pos_++] = b;
   }
 
   IGUANA_FORCE_INLINE void append_bytes(const void* data, size_t len) {
     if (len == 0) {
       return;
     }
-    if constexpr (std::same_as<Buffer, std::string>) {
-      out_.append(static_cast<const char*>(data), len);
+    if (len <= buf_size - pos_) [[likely]] {
+      std::memcpy(buf_ + pos_, data, len);
+      pos_ += len;
+      return;
+    }
+    flush();
+    if (len <= buf_size) {
+      std::memcpy(buf_, data, len);
+      pos_ = len;
     }
     else {
-      const auto* p = static_cast<const std::byte*>(data);
-      out_.insert(out_.end(), p, p + len);
+      append_direct(data, len);
     }
   }
 
   IGUANA_FORCE_INLINE void append_bytes(std::string_view sv) {
     append_bytes(sv.data(), sv.size());
   }
+
+  IGUANA_FORCE_INLINE uint8_t* ensure(size_t n) {
+    if (n > buf_size - pos_) [[unlikely]] {
+      flush();
+    }
+    return buf_ + pos_;
+  }
+
+  IGUANA_FORCE_INLINE void advance(size_t n) noexcept { pos_ += n; }
 
   template <typename T>
   IGUANA_FORCE_INLINE void write_le(T val) {
@@ -129,10 +154,30 @@ class byte_sink {
     append_bytes(&be, sizeof(T));
   }
 
-  [[nodiscard]] size_t size() const noexcept { return out_.size(); }
+  void flush() {
+    if (pos_ > 0) {
+      append_direct(buf_, pos_);
+      pos_ = 0;
+    }
+  }
+
+  [[nodiscard]] size_t size() const noexcept { return out_.size() + pos_; }
 
  private:
+  void append_direct(const void* data, size_t len) {
+    if constexpr (std::same_as<Buffer, std::string>) {
+      out_.append(static_cast<const char*>(data), len);
+    }
+    else {
+      const auto* p = static_cast<const std::byte*>(data);
+      out_.insert(out_.end(), p, p + len);
+    }
+  }
+
+  static constexpr size_t buf_size = 512;
   Buffer& out_;
+  uint8_t buf_[buf_size];
+  size_t pos_{0};
 };
 
 }  // namespace iguana::codec

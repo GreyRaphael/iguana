@@ -5,10 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+
+#include "iguana/core/config.hpp"
 
 namespace iguana::detail {
 
@@ -93,7 +94,7 @@ class static_string_map {
       for (size_t i = 0; i < N; ++i) {
         for (size_t j = i + 1; j < N; ++j) {
           if (entries_[i].key == entries_[j].key) {
-            throw std::logic_error("duplicate key in static_string_map");
+            iguana::detail::consteval_fail("duplicate key in static_string_map");
           }
         }
       }
@@ -105,7 +106,7 @@ class static_string_map {
         size_t idx = static_cast<size_t>(fnv1a_64(entries_[i].key)) & mask;
         while (slots_[idx] != empty_slot) {
           if (entries_[slots_[idx]].key == entries_[i].key) {
-            throw std::logic_error("duplicate key in static_string_map");
+            iguana::detail::consteval_fail("duplicate key in static_string_map");
           }
           idx = (idx + 1) & mask;
         }
@@ -193,7 +194,7 @@ class static_int_map {
     }
     for (size_t i = 1; i < N; ++i) {
       if (entries[i - 1].key == entries[i].key) {
-        throw std::logic_error("duplicate key in static_int_map");
+        iguana::detail::consteval_fail("duplicate key in static_int_map");
       }
     }
     entries_ = entries;

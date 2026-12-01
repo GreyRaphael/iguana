@@ -28,7 +28,9 @@ struct codec_traits<cbor::format> {
   [[nodiscard]] static expected<void, error> write(
       const T& value, std::string& out, const write_options& opts = {}) {
     byte_sink<std::string> sink(out);
-    return cbor::detail::write_cbor_value(sink, value, opts);
+    auto res = cbor::detail::write_cbor_value(sink, value, opts);
+    sink.flush();
+    return res;
   }
 
   template <typename T>

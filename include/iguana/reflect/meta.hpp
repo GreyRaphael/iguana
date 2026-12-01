@@ -308,7 +308,8 @@ struct meta {
 
 template <typename Obj, typename Visitor>
   requires reflectable<Obj>
-constexpr decltype(auto) for_each_field(Obj&& obj, Visitor&& visitor) {
+IGUANA_FORCE_INLINE constexpr decltype(auto) for_each_field(
+    Obj&& obj, Visitor&& visitor) {
   using T = std::remove_cvref_t<Obj>;
   constexpr size_t N = meta<T>::count;
 
@@ -373,27 +374,108 @@ constexpr decltype(auto) for_each_field(Obj&& obj, Visitor&& visitor) {
   }
 }
 
+namespace detail {
+
+template <typename T, size_t Base, size_t Count, typename Obj, typename Visitor>
+IGUANA_FORCE_INLINE constexpr decltype(auto) dispatch_index_switch(
+    Obj& obj, size_t idx, Visitor& visitor) {
+  if constexpr (Count == 1) {
+    (void)idx;
+    return detail::invoke_visitor<T>(
+        visitor, meta<T>::template get<Base>(obj),
+        typename meta<T>::template field_info<Base>{});
+  }
+  else if constexpr (Count <= 8) {
+    switch (idx - Base) {
+      case 0:
+        return detail::invoke_visitor<T>(
+            visitor, meta<T>::template get<Base + 0>(obj),
+            typename meta<T>::template field_info<Base + 0>{});
+      case 1:
+        if constexpr (Count > 2) {
+          return detail::invoke_visitor<T>(
+              visitor, meta<T>::template get<Base + 1>(obj),
+              typename meta<T>::template field_info<Base + 1>{});
+        }
+        [[fallthrough]];
+      case 2:
+        if constexpr (Count > 3) {
+          return detail::invoke_visitor<T>(
+              visitor, meta<T>::template get<Base + 2>(obj),
+              typename meta<T>::template field_info<Base + 2>{});
+        }
+        [[fallthrough]];
+      case 3:
+        if constexpr (Count > 4) {
+          return detail::invoke_visitor<T>(
+              visitor, meta<T>::template get<Base + 3>(obj),
+              typename meta<T>::template field_info<Base + 3>{});
+        }
+        [[fallthrough]];
+      case 4:
+        if constexpr (Count > 5) {
+          return detail::invoke_visitor<T>(
+              visitor, meta<T>::template get<Base + 4>(obj),
+              typename meta<T>::template field_info<Base + 4>{});
+        }
+        [[fallthrough]];
+      case 5:
+        if constexpr (Count > 6) {
+          return detail::invoke_visitor<T>(
+              visitor, meta<T>::template get<Base + 5>(obj),
+              typename meta<T>::template field_info<Base + 5>{});
+        }
+        [[fallthrough]];
+      case 6:
+        if constexpr (Count > 7) {
+          return detail::invoke_visitor<T>(
+              visitor, meta<T>::template get<Base + 6>(obj),
+              typename meta<T>::template field_info<Base + 6>{});
+        }
+        [[fallthrough]];
+      default:
+        return detail::invoke_visitor<T>(
+            visitor, meta<T>::template get<Base + Count - 1>(obj),
+            typename meta<T>::template field_info<Base + Count - 1>{});
+    }
+  }
+  else {
+    constexpr size_t Mid = Count / 2;
+    if (idx < Base + Mid) {
+      return dispatch_index_switch<T, Base, Mid>(obj, idx, visitor);
+    }
+    return dispatch_index_switch<T, Base + Mid, Count - Mid>(obj, idx, visitor);
+  }
+}
+
+}  // namespace detail
+
 template <typename Obj, typename Visitor>
   requires reflectable<Obj>
-constexpr decltype(auto) dispatch_by_index_unchecked(Obj& obj, size_t idx,
-                                                     Visitor&& visitor) {
+IGUANA_FORCE_INLINE constexpr decltype(auto) dispatch_by_index_unchecked(
+    Obj& obj, size_t idx, Visitor&& visitor) {
   using T = std::remove_cvref_t<Obj>;
   constexpr size_t N = meta<T>::count;
   static_assert(N > 0, "dispatch_by_index_unchecked requires non-empty struct");
-  using ret_t = decltype(detail::invoke_visitor<T>(
-      visitor, meta<T>::template get<0>(obj),
-      typename meta<T>::template field_info<0>{}));
+  if constexpr (N <= 32) {
+    return detail::dispatch_index_switch<T, 0, N>(obj, idx, visitor);
+  }
+  else {
+    using ret_t = decltype(detail::invoke_visitor<T>(
+        visitor, meta<T>::template get<0>(obj),
+        typename meta<T>::template field_info<0>{}));
 
-  using fn_t = ret_t (*)(Obj&, Visitor&);
-  constexpr auto table = [&]<size_t... Is>(std::index_sequence<Is...>) {
-    return std::array<fn_t, N>{+[](Obj& o, Visitor& v) -> ret_t {
-      return detail::invoke_visitor<T>(
-          v, meta<T>::template get<Is>(o),
-          typename meta<T>::template field_info<Is>{});
-    }...};
-  }(std::make_index_sequence<N>{});
+    using fn_t = ret_t (*)(Obj&, Visitor&);
+    constexpr auto table = [&]<size_t... Is>(std::index_sequence<Is...>) {
+      return std::array<fn_t, N>{+[](Obj& o, Visitor& v) -> ret_t {
+        return detail::invoke_visitor<T>(
+            v, meta<T>::template get<Is>(o),
+            typename meta<T>::template field_info<Is>{});
+      }...};
+    }(std::make_index_sequence<N>{});
 
-  return table[idx](obj, visitor);
+    return table[idx](obj, visitor);
+  }
 }
 
 template <typename Obj, typename Visitor>

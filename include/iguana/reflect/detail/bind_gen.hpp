@@ -4,6 +4,8 @@
 #include <tuple>
 #include <utility>
 
+#include "iguana/core/config.hpp"
+
 namespace iguana::refl::detail {
 
 template <typename T, size_t N>
@@ -14,7 +16,8 @@ struct object_binder;
     static constexpr auto to_ptr_tuple(T&) noexcept { return std::tuple<>{}; }
     static constexpr auto to_ref_tuple(T&) noexcept { return std::tuple<>{}; }
     template <typename Visitor>
-    static constexpr decltype(auto) visit(T&, Visitor&& visitor) {
+    IGUANA_FORCE_INLINE static constexpr decltype(auto) visit(
+        T&, Visitor&& visitor) {
       return std::forward<Visitor>(visitor)();
     }
   };
@@ -33,7 +36,8 @@ struct object_binder;
       return std::tie(__VA_ARGS__);                                          \
     }                                                                        \
     template <typename Visitor>                                              \
-    static constexpr decltype(auto) visit(T& obj, Visitor&& visitor) {       \
+    IGUANA_FORCE_INLINE static constexpr decltype(auto) visit(               \
+        T& obj, Visitor&& visitor) {                                         \
       auto& [__VA_ARGS__] = obj;                                             \
       return std::forward<Visitor>(visitor)(__VA_ARGS__);                    \
     }                                                                        \

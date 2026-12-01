@@ -366,7 +366,7 @@ struct pb_meta {
                  for (size_t j = 0; j < k_alts; ++j) {
                    const uint32_t fn = oo.values[j];
                    if (!is_valid_field_number(fn)) {
-                     throw std::logic_error("invalid protobuf field number");
+                     iguana::detail::consteval_fail("invalid protobuf field number");
                    }
                    arr[out_idx++] = pb_entry_desc{
                        Is, alt_offset + j, true, fn, mode};
@@ -383,7 +383,7 @@ struct pb_meta {
                  for (size_t j = 0; j < k_alts; ++j) {
                    const uint32_t fn = base_fn + static_cast<uint32_t>(j);
                    if (!is_valid_field_number(fn)) {
-                     throw std::logic_error("invalid protobuf field number");
+                     iguana::detail::consteval_fail("invalid protobuf field number");
                    }
                    arr[out_idx++] = pb_entry_desc{
                        Is, alt_offset + j, true, fn, mode};
@@ -399,7 +399,7 @@ struct pb_meta {
                  fn = FI::template get_attr_if<is_tag_attr>().value;
                }
                if (!is_valid_field_number(fn)) {
-                 throw std::logic_error("invalid protobuf field number");
+                 iguana::detail::consteval_fail("invalid protobuf field number");
                }
                arr[out_idx++] = pb_entry_desc{Is, 0, false, fn, mode};
                if (fn >= next_auto_tag) {
@@ -415,7 +415,7 @@ struct pb_meta {
       for (size_t i = 0; i < wire_count; ++i) {
         for (size_t j = i + 1; j < wire_count; ++j) {
           if (arr[i].field_number == arr[j].field_number) {
-            throw std::logic_error("duplicate protobuf field number");
+            iguana::detail::consteval_fail("duplicate protobuf field number");
           }
         }
       }

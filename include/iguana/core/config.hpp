@@ -69,6 +69,8 @@
 
 namespace iguana::detail {
 
+inline void consteval_fail(const char*) noexcept {}
+
 [[nodiscard]] constexpr uint16_t byteswap16(uint16_t v) noexcept {
 #if defined(__cpp_lib_byteswap) && __cpp_lib_byteswap >= 202110L
   return std::byteswap(v);

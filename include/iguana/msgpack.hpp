@@ -28,7 +28,9 @@ struct codec_traits<msgpack::format> {
   [[nodiscard]] static expected<void, error> write(
       const T& value, std::string& out, const write_options& opts = {}) {
     byte_sink<std::string> sink(out);
-    return msgpack::detail::write_msgpack_value(sink, value, opts);
+    auto res = msgpack::detail::write_msgpack_value(sink, value, opts);
+    sink.flush();
+    return res;
   }
 
   template <typename T>
