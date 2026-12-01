@@ -1,9 +1,13 @@
 #pragma once
 
+#include <array>
 #include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -22,6 +26,146 @@
 #include "iguana/reflect/meta.hpp"
 
 namespace iguana::pb::detail {
+
+class small_size_vec {
+ public:
+  static constexpr size_t inline_cap = 32;
+
+  small_size_vec() noexcept = default;
+  small_size_vec(const small_size_vec&) = delete;
+  small_size_vec& operator=(const small_size_vec&) = delete;
+
+  ~small_size_vec() noexcept {
+    if (ptr_ != inline_buf_) [[unlikely]] {
+      free_overflow();
+    }
+  }
+
+  [[nodiscard]] IGUANA_FORCE_INLINE size_t size() const noexcept {
+    return count_;
+  }
+
+  IGUANA_FORCE_INLINE void push_back(uint32_t v) {
+    if (count_ == cap_) [[unlikely]] {
+      grow(count_ + 1);
+    }
+    ptr_[count_++] = v;
+  }
+
+  [[nodiscard]] IGUANA_FORCE_INLINE uint32_t& operator[](size_t idx) noexcept {
+    return ptr_[idx];
+  }
+
+  [[nodiscard]] IGUANA_FORCE_INLINE uint32_t operator[](
+      size_t idx) const noexcept {
+    return ptr_[idx];
+  }
+
+  IGUANA_FORCE_INLINE void resize(size_t new_size) {
+    if (new_size > cap_) [[unlikely]] {
+      grow(new_size);
+    }
+    for (size_t i = count_; i < new_size; ++i) {
+      ptr_[i] = 0;
+    }
+    count_ = new_size;
+  }
+
+ private:
+  IGUANA_NOINLINE void grow(size_t min_cap) {
+    size_t new_cap = cap_ * 2u;
+    if (new_cap < min_cap) {
+      new_cap = min_cap;
+    }
+    uint32_t* next = new uint32_t[new_cap];
+    std::memcpy(next, ptr_, count_ * sizeof(uint32_t));
+    if (ptr_ != inline_buf_) {
+      delete[] ptr_;
+    }
+    ptr_ = next;
+    cap_ = new_cap;
+  }
+
+  IGUANA_NOINLINE void free_overflow() noexcept { delete[] ptr_; }
+
+  uint32_t inline_buf_[inline_cap];
+  uint32_t* ptr_{inline_buf_};
+  size_t count_{0};
+  size_t cap_{inline_cap};
+};
+
+class pb_raw_writer {
+ public:
+  explicit pb_raw_writer(uint8_t* ptr) noexcept : ptr_(ptr) {}
+
+  IGUANA_FORCE_INLINE void push_byte(uint8_t b) noexcept { *ptr_++ = b; }
+
+  IGUANA_FORCE_INLINE void append_bytes(const void* data, size_t len) noexcept {
+    if (len != 0) {
+      std::memcpy(ptr_, data, len);
+      ptr_ += len;
+    }
+  }
+
+  IGUANA_FORCE_INLINE void append_bytes(std::string_view sv) noexcept {
+    append_bytes(sv.data(), sv.size());
+  }
+
+  template <typename T>
+  IGUANA_FORCE_INLINE void write_le(T val) noexcept {
+    const T le = iguana::detail::to_little_endian(val);
+    std::memcpy(ptr_, &le, sizeof(T));
+    ptr_ += sizeof(T);
+  }
+
+  IGUANA_FORCE_INLINE void write_varint(uint64_t v) noexcept {
+    encode_varint_raw(v, ptr_);
+  }
+
+  template <uint32_t Tag>
+  IGUANA_FORCE_INLINE void write_const_tag() noexcept {
+    if constexpr (Tag < 0x80u) {
+      *ptr_++ = static_cast<uint8_t>(Tag);
+    }
+    else if constexpr (Tag < 0x4000u) {
+      *ptr_++ = static_cast<uint8_t>((Tag & 0x7Fu) | 0x80u);
+      *ptr_++ = static_cast<uint8_t>(Tag >> 7u);
+    }
+    else {
+      constexpr auto tb = encoded_tag_bytes<Tag>::bytes;
+      for (size_t i = 0; i < tb.size(); ++i) {
+        *ptr_++ = tb[i];
+      }
+    }
+  }
+
+  [[nodiscard]] IGUANA_FORCE_INLINE uint8_t* ptr() const noexcept {
+    return ptr_;
+  }
+
+ private:
+  uint8_t* ptr_;
+};
+
+template <typename ElemT, encoding_mode Mode>
+[[nodiscard]] consteval size_t fixed_elem_wire_size() noexcept {
+  using U = std::remove_cvref_t<ElemT>;
+  if constexpr (std::same_as<U, fixed32> || std::same_as<U, sfixed32> ||
+                std::same_as<U, float>) {
+    return 4;
+  }
+  else if constexpr (std::same_as<U, fixed64> || std::same_as<U, sfixed64> ||
+                     std::same_as<U, double>) {
+    return 8;
+  }
+  else if constexpr (Mode == encoding_mode::fixed &&
+                     (sizeof(U) == 4 || sizeof(U) == 8)) {
+    return sizeof(U);
+  }
+  else {
+    return 0;
+  }
+}
 
 template <typename T>
 [[nodiscard]] constexpr bool is_pb_zero(const T& v) noexcept {
@@ -89,55 +233,56 @@ template <encoding_mode Mode, typename T>
   }
 }
 
-template <encoding_mode Mode, typename T, typename Buffer>
-inline void write_scalar_payload(const T& v, codec::byte_sink<Buffer>& sink) {
+template <encoding_mode Mode, typename T>
+IGUANA_FORCE_INLINE void write_scalar_payload(const T& v,
+                                              pb_raw_writer& writer) noexcept {
   using U = std::remove_cvref_t<T>;
   if constexpr (std::same_as<U, sint32>) {
-    encode_varint(encode_zigzag32(v.value), sink);
+    writer.write_varint(encode_zigzag32(v.value));
   }
   else if constexpr (std::same_as<U, sint64>) {
-    encode_varint(encode_zigzag64(v.value), sink);
+    writer.write_varint(encode_zigzag64(v.value));
   }
   else if constexpr (std::same_as<U, fixed32> || std::same_as<U, sfixed32> ||
                      std::same_as<U, fixed64> || std::same_as<U, sfixed64>) {
-    sink.write_le(v.value);
+    writer.write_le(v.value);
   }
   else if constexpr (std::same_as<U, float> || std::same_as<U, double>) {
-    sink.write_le(v);
+    writer.write_le(v);
   }
   else if constexpr (Mode == encoding_mode::zigzag) {
     if constexpr (sizeof(U) <= 4) {
-      encode_varint(encode_zigzag32(static_cast<int32_t>(v)), sink);
+      writer.write_varint(encode_zigzag32(static_cast<int32_t>(v)));
     }
     else {
-      encode_varint(encode_zigzag64(static_cast<int64_t>(v)), sink);
+      writer.write_varint(encode_zigzag64(static_cast<int64_t>(v)));
     }
   }
   else if constexpr (Mode == encoding_mode::fixed) {
-    sink.write_le(v);
+    writer.write_le(v);
   }
   else if constexpr (bool_type<U>) {
-    sink.push_byte(v ? 1u : 0u);
+    writer.push_byte(v ? 1u : 0u);
   }
   else if constexpr (integral_type<U>) {
-    encode_varint(to_varint_u64(v), sink);
+    writer.write_varint(to_varint_u64(v));
   }
   else if constexpr (enum_type<U>) {
-    encode_varint(to_varint_u64(static_cast<std::underlying_type_t<U>>(v)),
-                  sink);
+    writer.write_varint(
+        to_varint_u64(static_cast<std::underlying_type_t<U>>(v)));
   }
 }
 
 template <typename T>
-size_t measure_pb_message(const T& msg, std::vector<uint32_t>& sizes);
+size_t measure_pb_message(const T& msg, small_size_vec& sizes);
 
-template <typename T, typename Buffer>
-void write_pb_message(const T& msg, const std::vector<uint32_t>& sizes,
-                      size_t& size_idx, codec::byte_sink<Buffer>& sink);
+template <typename T, typename SizeVec>
+void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
+                      pb_raw_writer& writer);
 
 template <encoding_mode Mode, bool OmitDefault, typename T>
 size_t measure_pb_field(uint32_t field_no, const T& val,
-                        std::vector<uint32_t>& sizes) {
+                        small_size_vec& sizes) {
   using U = std::remove_cvref_t<T>;
   constexpr wire_type wt = scalar_wire_type<U, Mode>();
   const size_t tag_sz = varint_size(make_tag(field_no, wt));
@@ -171,14 +316,21 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       if (val.empty()) {
         return 0;
       }
-      const size_t slot = sizes.size();
-      sizes.push_back(0);
-      size_t payload_sz = 0;
-      for (const auto& elem : val) {
-        payload_sz += scalar_byte_size<Mode>(elem);
+      constexpr size_t fixed_sz = fixed_elem_wire_size<elem_t, Mode>();
+      if constexpr (fixed_sz > 0 && std::ranges::sized_range<U>) {
+        const size_t payload_sz = std::ranges::size(val) * fixed_sz;
+        return tag_sz + varint_size(payload_sz) + payload_sz;
       }
-      sizes[slot] = static_cast<uint32_t>(payload_sz);
-      return tag_sz + varint_size(payload_sz) + payload_sz;
+      else {
+        const size_t slot = sizes.size();
+        sizes.push_back(0);
+        size_t payload_sz = 0;
+        for (const auto& elem : val) {
+          payload_sz += scalar_byte_size<Mode>(elem);
+        }
+        sizes[slot] = static_cast<uint32_t>(payload_sz);
+        return tag_sz + varint_size(payload_sz) + payload_sz;
+      }
     }
     else {
       size_t total = 0;
@@ -224,10 +376,24 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
   }
 }
 
-template <encoding_mode Mode, bool OmitDefault, typename T, typename Buffer>
-void write_pb_field(uint32_t field_no, const T& val,
-                    const std::vector<uint32_t>& sizes, size_t& size_idx,
-                    codec::byte_sink<Buffer>& sink) {
+template <encoding_mode Mode, bool OmitDefault, uint32_t StaticTag = 0,
+          typename T>
+IGUANA_FORCE_INLINE void write_pb_field_tag(uint32_t field_no, wire_type wt,
+                                            pb_raw_writer& writer) noexcept {
+  if constexpr (StaticTag != 0) {
+    (void)field_no;
+    (void)wt;
+    writer.template write_const_tag<StaticTag>();
+  }
+  else {
+    writer.write_varint(make_tag(field_no, wt));
+  }
+}
+
+template <encoding_mode Mode, bool OmitDefault, uint32_t StaticTag = 0,
+          typename T, typename SizeVec>
+void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
+                    size_t& size_idx, pb_raw_writer& writer) {
   using U = std::remove_cvref_t<T>;
   constexpr wire_type wt = scalar_wire_type<U, Mode>();
 
@@ -237,8 +403,8 @@ void write_pb_field(uint32_t field_no, const T& val,
         return;
       }
     }
-    encode_varint(make_tag(field_no, wt), sink);
-    write_scalar_payload<Mode>(val, sink);
+    write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(field_no, wt, writer);
+    write_scalar_payload<Mode>(val, writer);
   }
   else if constexpr (string_like<U>) {
     const std::string_view sv(val);
@@ -247,15 +413,17 @@ void write_pb_field(uint32_t field_no, const T& val,
         return;
       }
     }
-    encode_varint(make_tag(field_no, wire_type::length_delimited), sink);
-    encode_varint(sv.size(), sink);
-    sink.append_bytes(sv);
+    write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
+        field_no, wire_type::length_delimited, writer);
+    writer.write_varint(sv.size());
+    writer.append_bytes(sv);
   }
   else if constexpr (optional_type<U> || smart_ptr_type<U>) {
     if (!val) {
       return;
     }
-    write_pb_field<Mode, false>(field_no, *val, sizes, size_idx, sink);
+    write_pb_field<Mode, false, StaticTag>(field_no, *val, sizes, size_idx,
+                                           writer);
   }
   else if constexpr (sequence_container<U>) {
     using elem_t = typename U::value_type;
@@ -263,40 +431,76 @@ void write_pb_field(uint32_t field_no, const T& val,
       if (val.empty()) {
         return;
       }
-      const uint32_t payload_sz = sizes[size_idx++];
-      encode_varint(make_tag(field_no, wire_type::length_delimited), sink);
-      encode_varint(payload_sz, sink);
-      for (const auto& elem : val) {
-        write_scalar_payload<Mode>(elem, sink);
+      constexpr size_t fixed_sz = fixed_elem_wire_size<elem_t, Mode>();
+      if constexpr (fixed_sz > 0 && std::ranges::sized_range<U>) {
+        const size_t payload_sz = std::ranges::size(val) * fixed_sz;
+        write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
+            field_no, wire_type::length_delimited, writer);
+        writer.write_varint(payload_sz);
+        if constexpr (std::endian::native == std::endian::little &&
+                      std::ranges::contiguous_range<U> &&
+                      sizeof(elem_t) == fixed_sz &&
+                      std::is_trivially_copyable_v<elem_t>) {
+          writer.append_bytes(std::ranges::data(val), payload_sz);
+        }
+        else {
+          for (const auto& elem : val) {
+            write_scalar_payload<Mode>(elem, writer);
+          }
+        }
+      }
+      else {
+        const uint32_t payload_sz = sizes[size_idx++];
+        write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
+            field_no, wire_type::length_delimited, writer);
+        writer.write_varint(payload_sz);
+        for (const auto& elem : val) {
+          write_scalar_payload<Mode>(elem, writer);
+        }
       }
     }
     else {
       for (const auto& elem : val) {
-        write_pb_field<Mode, false>(field_no, elem, sizes, size_idx, sink);
+        constexpr uint32_t elem_tag =
+            (StaticTag != 0 &&
+             scalar_wire_type<elem_t, Mode>() == wire_type::length_delimited)
+                ? StaticTag
+                : 0u;
+        write_pb_field<Mode, false, elem_tag>(field_no, elem, sizes, size_idx,
+                                              writer);
       }
     }
   }
   else if constexpr (map_container<U>) {
+    using key_t = typename U::key_type;
+    using mapped_t = typename U::mapped_type;
+    constexpr uint32_t k_tag =
+        make_tag(1, scalar_wire_type<key_t, encoding_mode::normal>());
+    constexpr uint32_t v_tag = make_tag(2, scalar_wire_type<mapped_t, Mode>());
     for (const auto& [k, v] : val) {
       const uint32_t entry_sz = sizes[size_idx++];
-      encode_varint(make_tag(field_no, wire_type::length_delimited), sink);
-      encode_varint(entry_sz, sink);
-      write_pb_field<encoding_mode::normal, false>(1, k, sizes, size_idx, sink);
-      write_pb_field<Mode, false>(2, v, sizes, size_idx, sink);
+      write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
+          field_no, wire_type::length_delimited, writer);
+      writer.write_varint(entry_sz);
+      write_pb_field<encoding_mode::normal, false, k_tag>(1, k, sizes, size_idx,
+                                                          writer);
+      write_pb_field<Mode, false, v_tag>(2, v, sizes, size_idx, writer);
     }
   }
   else if constexpr (refl::reflectable<U>) {
     const uint32_t sub_sz = sizes[size_idx++];
     if (sub_sz == 0) {
       if constexpr (!OmitDefault) {
-        encode_varint(make_tag(field_no, wire_type::length_delimited), sink);
-        sink.push_byte(0);
+        write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
+            field_no, wire_type::length_delimited, writer);
+        writer.push_byte(0);
       }
       return;
     }
-    encode_varint(make_tag(field_no, wire_type::length_delimited), sink);
-    encode_varint(sub_sz, sink);
-    write_pb_message(val, sizes, size_idx, sink);
+    write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
+        field_no, wire_type::length_delimited, writer);
+    writer.write_varint(sub_sz);
+    write_pb_message(val, sizes, size_idx, writer);
   }
 }
 
@@ -309,7 +513,7 @@ consteval auto make_oneof_fn_table() noexcept {
 }
 
 template <typename T>
-size_t measure_pb_message(const T& msg, std::vector<uint32_t>& sizes) {
+size_t measure_pb_message(const T& msg, small_size_vec& sizes) {
   using U = std::remove_cvref_t<T>;
   using Meta = pb_meta<U>;
   size_t total = 0;
@@ -345,9 +549,9 @@ size_t measure_pb_message(const T& msg, std::vector<uint32_t>& sizes) {
   return total;
 }
 
-template <typename T, typename Buffer>
-void write_pb_message(const T& msg, const std::vector<uint32_t>& sizes,
-                      size_t& size_idx, codec::byte_sink<Buffer>& sink) {
+template <typename T, typename SizeVec>
+void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
+                      pb_raw_writer& writer) {
   using U = std::remove_cvref_t<T>;
   using Meta = pb_meta<U>;
 
@@ -363,38 +567,202 @@ void write_pb_message(const T& msg, const std::vector<uint32_t>& sizes,
             [&](const auto& alt) {
               using AltT = std::remove_cvref_t<decltype(alt)>;
               if constexpr (!std::same_as<AltT, std::monostate>) {
-                write_pb_field<mode, false>(fn_table[active], alt, sizes,
-                                            size_idx, sink);
+                write_pb_field<mode, false, 0>(fn_table[active], alt, sizes,
+                                               size_idx, writer);
               }
             },
             field);
       }
       else {
         constexpr uint32_t fn = Meta::field_number_for(I, 0);
-        write_pb_field<mode, true>(fn, field, sizes, size_idx, sink);
+        constexpr uint32_t static_tag =
+            make_tag(fn, scalar_wire_type<FT, mode>());
+        write_pb_field<mode, true, static_tag>(fn, field, sizes, size_idx,
+                                               writer);
       }
     }
   });
 
   if constexpr (Meta::has_unknown_fields) {
-    sink.append_bytes(
+    writer.append_bytes(
         refl::meta<U>::template get<*Meta::unknown_fields_index>(msg));
   }
 }
 
-template <typename T, typename Buffer>
-[[nodiscard]] expected<void, error> write_pb_root(const T& value, Buffer& out,
-                                                  const write_options&) {
+template <typename T>
+[[nodiscard]] size_t measure_pb_root(const T& value) {
   using U = std::remove_cvref_t<T>;
   static_assert(refl::reflectable<U>,
                 "Protobuf root type must be a reflectable message struct");
-  std::vector<uint32_t> sizes;
-  sizes.reserve(16);
+  small_size_vec sizes;
+  return measure_pb_message(value, sizes);
+}
+
+template <typename T>
+[[nodiscard]] consteval size_t flat_scalar_field_max_bytes() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (bool_type<U>) {
+    return 1;
+  }
+  else if constexpr (std::same_as<U, fixed32> || std::same_as<U, sfixed32> ||
+                     std::same_as<U, float>) {
+    return 4;
+  }
+  else if constexpr (std::same_as<U, fixed64> || std::same_as<U, sfixed64> ||
+                     std::same_as<U, double>) {
+    return 8;
+  }
+  else if constexpr (is_packed_eligible<U>()) {
+    return 10;
+  }
+  else {
+    return 0;
+  }
+}
+
+template <typename T>
+[[nodiscard]] consteval size_t flat_msg_max_bytes() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (!refl::reflectable<U>) {
+    return 0;
+  }
+  else {
+    using Meta = pb_meta<U>;
+    if constexpr (Meta::has_unknown_fields) {
+      return 0;
+    }
+    constexpr size_t count = refl::meta<U>::count;
+    bool ok = true;
+    size_t max_bytes = 0;
+    [&]<size_t... Is>(std::index_sequence<Is...>) {
+      (([&] {
+         using FI = refl::meta<U>::template field_info<Is>;
+         using FT = typename FI::value_type;
+         constexpr size_t payload_max = flat_scalar_field_max_bytes<FT>();
+         if constexpr (payload_max == 0) {
+           ok = false;
+         }
+         else {
+           constexpr uint32_t fn = Meta::field_number_for(Is, 0);
+           constexpr wire_type wt =
+               scalar_wire_type<FT, Meta::template mode_for<Is>()>();
+           max_bytes += varint_size(make_tag(fn, wt)) + payload_max;
+         }
+       })(),
+       ...);
+    }(std::make_index_sequence<count>{});
+    return ok ? max_bytes : 0;
+  }
+}
+
+template <typename T>
+[[nodiscard]] IGUANA_FORCE_INLINE expected<size_t, error> write_pb_to_span(
+    const T& value, std::span<std::byte> dst) {
+  using U = std::remove_cvref_t<T>;
+  static_assert(refl::reflectable<U>,
+                "Protobuf root type must be a reflectable message struct");
+  constexpr size_t flat_max = flat_msg_max_bytes<U>();
+  if constexpr (flat_max > 0) {
+    if (dst.size() >= flat_max) [[likely]] {
+      auto* base = reinterpret_cast<uint8_t*>(dst.data());
+      pb_raw_writer writer(base);
+      struct empty_sizes {
+        uint32_t operator[](size_t) const noexcept { return 0; }
+      } unused_sizes;
+      size_t unused_idx = 0;
+      write_pb_message(value, unused_sizes, unused_idx, writer);
+      return static_cast<size_t>(writer.ptr() - base);
+    }
+  }
+  small_size_vec sizes;
   const size_t total = measure_pb_message(value, sizes);
-  codec::byte_sink<Buffer> sink(out);
-  sink.reserve(sink.size() + total);
-  size_t size_idx = 0;
-  write_pb_message(value, sizes, size_idx, sink);
+  if (total > dst.size()) [[unlikely]] {
+    return make_error(errc::buffer_overflow, 0,
+                      "output span is smaller than serialized protobuf size");
+  }
+  if (total > 0) {
+    pb_raw_writer writer(reinterpret_cast<uint8_t*>(dst.data()));
+    size_t size_idx = 0;
+    write_pb_message(value, sizes, size_idx, writer);
+  }
+  return total;
+}
+
+template <typename T, typename Buffer>
+[[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> write_pb_root(
+    const T& value, Buffer& out, const write_options&) {
+  using U = std::remove_cvref_t<T>;
+  static_assert(refl::reflectable<U>,
+                "Protobuf root type must be a reflectable message struct");
+
+  constexpr size_t flat_max = flat_msg_max_bytes<U>();
+  if constexpr (flat_max > 0 && flat_max <= 256u &&
+                std::same_as<Buffer, std::string>) {
+    uint8_t stack_buf[flat_max];
+    pb_raw_writer writer(stack_buf);
+    struct empty_sizes {
+      uint32_t operator[](size_t) const noexcept { return 0; }
+    } unused_sizes;
+    size_t unused_idx = 0;
+    write_pb_message(value, unused_sizes, unused_idx, writer);
+    const size_t total = static_cast<size_t>(writer.ptr() - stack_buf);
+    if (total > 0) {
+      out.append(reinterpret_cast<const char*>(stack_buf), total);
+    }
+    return {};
+  }
+
+  small_size_vec sizes;
+  const size_t total = measure_pb_message(value, sizes);
+  if (total == 0) {
+    return {};
+  }
+  if constexpr (std::same_as<Buffer, std::string>) {
+    const size_t old_size = out.size();
+#if defined(__cpp_lib_string_resize_and_overwrite) && \
+    __cpp_lib_string_resize_and_overwrite >= 202110L
+    out.resize_and_overwrite(
+        old_size + total, [&](char* buf, size_t) noexcept {
+          pb_raw_writer writer(reinterpret_cast<uint8_t*>(buf + old_size));
+          size_t size_idx = 0;
+          write_pb_message(value, sizes, size_idx, writer);
+          return old_size + total;
+        });
+#else
+    if (total <= 512u) {
+      uint8_t stack_buf[512];
+      pb_raw_writer writer(stack_buf);
+      size_t size_idx = 0;
+      write_pb_message(value, sizes, size_idx, writer);
+      out.append(reinterpret_cast<const char*>(stack_buf), total);
+    }
+    else {
+      out.resize(old_size + total);
+      pb_raw_writer writer(reinterpret_cast<uint8_t*>(out.data() + old_size));
+      size_t size_idx = 0;
+      write_pb_message(value, sizes, size_idx, writer);
+    }
+#endif
+  }
+  else if constexpr (std::ranges::contiguous_range<Buffer> &&
+                     requires(Buffer& b, size_t n) {
+                       b.resize(n);
+                       b.data();
+                     }) {
+    const size_t old_size = out.size();
+    out.resize(old_size + total);
+    pb_raw_writer writer(reinterpret_cast<uint8_t*>(out.data() + old_size));
+    size_t size_idx = 0;
+    write_pb_message(value, sizes, size_idx, writer);
+  }
+  else {
+    std::vector<uint8_t> tmp(total);
+    pb_raw_writer writer(tmp.data());
+    size_t size_idx = 0;
+    write_pb_message(value, sizes, size_idx, writer);
+    codec::byte_sink<Buffer> sink(out);
+    sink.append_bytes(tmp.data(), total);
+  }
   return {};
 }
 

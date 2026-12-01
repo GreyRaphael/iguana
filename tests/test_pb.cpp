@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -423,4 +424,74 @@ TEST_CASE("pb malformed wire error handling") {
   auto e8 = from_pb(rn, deep_wire, {.max_depth = 1});
   CHECK(!e8.has_value());
   CHECK(e8.error().code == errc::max_depth_exceeded);
+}
+
+TEST_CASE("pb_size, to_pb_to span, small_size_vec overflow, and packed bulk fixed") {
+  struct packed_fixed_bundle {
+    std::vector<double> dbls;
+    std::vector<float> flts;
+    std::vector<pb::fixed32> f32s;
+    std::vector<pb::fixed64> f64s;
+    std::vector<pb::sfixed32> sf32s;
+    std::vector<pb::sfixed64> sf64s;
+    bool operator==(const packed_fixed_bundle&) const = default;
+  };
+
+  packed_fixed_bundle pfb{
+      {1.5, -2.25, 3.125, 0.0, 100.5},
+      {0.5f, -1.5f, 42.25f},
+      {{1u}, {0x12345678u}, {0xFFFFFFFFu}},
+      {{10ull}, {0x0102030405060708ull}},
+      {{-1}, {123456}},
+      {{-9876543210ll}, {42ll}},
+  };
+
+  const size_t expected_sz = pb_size(pfb);
+  std::string str_out;
+  REQUIRE(to_pb(pfb, str_out).has_value());
+  CHECK(str_out.size() == expected_sz);
+
+  // Exact fit span
+  std::vector<std::byte> exact_buf(expected_sz);
+  auto wr_exact = to_pb_to(pfb, exact_buf);
+  REQUIRE(wr_exact.has_value());
+  CHECK(*wr_exact == expected_sz);
+  CHECK(std::string_view(reinterpret_cast<const char*>(exact_buf.data()),
+                         exact_buf.size()) == str_out);
+
+  // Larger span
+  std::vector<std::byte> large_buf(expected_sz + 32);
+  auto wr_large = to_pb_to(pfb, large_buf);
+  REQUIRE(wr_large.has_value());
+  CHECK(*wr_large == expected_sz);
+  auto pfb_back = from_pb<packed_fixed_bundle>(
+      std::string_view(reinterpret_cast<const char*>(large_buf.data()),
+                       *wr_large));
+  REQUIRE(pfb_back.has_value());
+  CHECK(*pfb_back == pfb);
+
+  // Too-small span returns buffer_overflow
+  if (expected_sz > 0) {
+    std::vector<std::byte> small_buf(expected_sz - 1);
+    auto wr_small = to_pb_to(pfb, small_buf);
+    REQUIRE(!wr_small.has_value());
+    CHECK(wr_small.error().code == errc::buffer_overflow);
+  }
+
+  // small_size_vec overflow (> 32 nested sub-messages) + append semantics
+  struct many_nested {
+    std::vector<pb_test::sub_msg> items;
+    bool operator==(const many_nested&) const = default;
+  };
+  many_nested mn{};
+  for (int32_t i = 0; i < 45; ++i) {
+    mn.items.push_back(pb_test::sub_msg{i, (i % 5 == 0) ? "" : "item_" + std::to_string(i)});
+  }
+  std::string prefixed = "HDR:";
+  REQUIRE(to_pb(mn, prefixed).has_value());
+  CHECK(prefixed.substr(0, 4) == "HDR:");
+  CHECK(prefixed.size() == 4 + pb_size(mn));
+  auto mn_back = from_pb<many_nested>(std::string_view(prefixed).substr(4));
+  REQUIRE(mn_back.has_value());
+  CHECK(*mn_back == mn);
 }

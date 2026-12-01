@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -42,9 +43,13 @@ template <typename T>
   }
 }
 
-[[nodiscard]] constexpr size_t varint_size(uint64_t v) noexcept {
-  const uint32_t bits = static_cast<uint32_t>(std::bit_width(v | 1ULL));
-  return static_cast<size_t>((bits + 6u) / 7u);
+[[nodiscard]] IGUANA_FORCE_INLINE constexpr size_t varint_size(
+    uint64_t v) noexcept {
+  if (v < 0x80u) [[likely]] {
+    return 1;
+  }
+  const uint32_t bits = static_cast<uint32_t>(std::bit_width(v));
+  return static_cast<size_t>((bits * 9u + 64u) >> 6u);
 }
 
 [[nodiscard]] constexpr uint32_t encode_zigzag32(int32_t v) noexcept {
@@ -72,56 +77,197 @@ template <typename T>
   return (field_no << 3u) | static_cast<uint32_t>(wt);
 }
 
+template <uint32_t Tag>
+struct encoded_tag_bytes {
+  static constexpr size_t size = varint_size(Tag);
+
+  static consteval std::array<uint8_t, size> make_bytes() noexcept {
+    std::array<uint8_t, size> arr{};
+    uint32_t v = Tag;
+    for (size_t i = 0; i + 1 < size; ++i) {
+      arr[i] = static_cast<uint8_t>((v & 0x7Fu) | 0x80u);
+      v >>= 7u;
+    }
+    arr[size - 1] = static_cast<uint8_t>(v);
+    return arr;
+  }
+
+  static constexpr std::array<uint8_t, size> bytes = make_bytes();
+};
+
+IGUANA_FORCE_INLINE void encode_varint_raw(uint64_t v, uint8_t*& p) noexcept {
+  if (v < 0x80u) [[likely]] {
+    *p++ = static_cast<uint8_t>(v);
+    return;
+  }
+  do {
+    *p++ = static_cast<uint8_t>((v & 0x7Fu) | 0x80u);
+    v >>= 7u;
+  } while (v >= 0x80u);
+  *p++ = static_cast<uint8_t>(v);
+}
+
 template <typename Buffer>
 IGUANA_FORCE_INLINE void encode_varint(uint64_t v,
                                        codec::byte_sink<Buffer>& sink) {
-  uint8_t buf[10];
-  size_t i = 0;
-  while (v >= 0x80u) {
-    buf[i++] = static_cast<uint8_t>((v & 0x7Fu) | 0x80u);
-    v >>= 7u;
+  if (v < 0x80u) [[likely]] {
+    sink.push_byte(static_cast<uint8_t>(v));
+    return;
   }
-  buf[i++] = static_cast<uint8_t>(v);
-  sink.append_bytes(buf, i);
+  uint8_t buf[10];
+  uint8_t* p = buf;
+  encode_varint_raw(v, p);
+  sink.append_bytes(buf, static_cast<size_t>(p - buf));
+}
+
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_decode_varint(
+    const std::byte*& p, const std::byte* end, uint64_t& out,
+    errc& err) noexcept {
+  if (p < end) [[likely]] {
+    const uint8_t b0 = std::to_integer<uint8_t>(*p);
+    if ((b0 & 0x80u) == 0) [[likely]] {
+      ++p;
+      out = b0;
+      return true;
+    }
+  }
+  else {
+    err = errc::truncated_data;
+    return false;
+  }
+
+  if (static_cast<size_t>(end - p) >= 10u) [[likely]] {
+    uint64_t b = std::to_integer<uint8_t>(*p++);
+    uint64_t res = b & 0x7Fu;
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 7u;
+    if ((b & 0x80u) == 0) [[likely]] {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 14u;
+    if ((b & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 21u;
+    if ((b & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 28u;
+    if ((b & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 35u;
+    if ((b & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 42u;
+    if ((b & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 49u;
+    if ((b & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    res |= (b & 0x7Fu) << 56u;
+    if ((b & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+    b = std::to_integer<uint8_t>(*p++);
+    if ((b & 0xFEu) != 0) {
+      err = errc::varint_overflow;
+      return false;
+    }
+    res |= (b & 0x01u) << 63u;
+    out = res;
+    return true;
+  }
+
+  uint64_t res = 0;
+  for (size_t i = 0; i < 10u; ++i) {
+    if (p >= end) {
+      err = errc::truncated_data;
+      return false;
+    }
+    const uint8_t byte = std::to_integer<uint8_t>(*p++);
+    if (i == 9u && (byte & 0xFEu) != 0) {
+      err = errc::varint_overflow;
+      return false;
+    }
+    res |= static_cast<uint64_t>(byte & 0x7Fu) << (7u * i);
+    if ((byte & 0x80u) == 0) {
+      out = res;
+      return true;
+    }
+  }
+  err = errc::varint_overflow;
+  return false;
 }
 
 [[nodiscard]] inline expected<uint64_t, error> decode_varint(
     codec::binary_cursor& cur) noexcept {
-  if (cur.eof()) {
-    return cur.make_err(errc::truncated_data,
-                        "unexpected end of input while decoding varint");
-  }
+  const std::byte* p = cur.cur();
   uint64_t result = 0;
-  for (size_t i = 0; i < 10; ++i) {
-    auto b_res = cur.read_u8();
-    if (!b_res) {
-      return unexpected<error>(b_res.error());
-    }
-    const uint8_t byte = *b_res;
-    if (i == 9 && (byte & 0xFEu) != 0) {
-      return cur.make_err(errc::varint_overflow,
-                          "varint exceeds 64-bit limit");
-    }
-    result |= static_cast<uint64_t>(byte & 0x7Fu) << (7u * i);
-    if ((byte & 0x80u) == 0) {
-      return result;
-    }
+  errc err{};
+  if (!try_decode_varint(p, cur.end(), result, err)) [[unlikely]] {
+    cur.restore(p);
+    return cur.make_err(
+        err, err == errc::truncated_data
+                 ? std::string_view("unexpected end of input while decoding varint")
+                 : std::string_view("varint exceeds 64-bit limit"));
   }
-  return cur.make_err(errc::varint_overflow, "varint exceeds 10 bytes");
+  cur.restore(p);
+  return result;
+}
+
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_decode_length(
+    const std::byte*& p, const std::byte* end, size_t& out_len, errc& err,
+    const std::byte*& err_pos) noexcept {
+  const std::byte* start = p;
+  uint64_t len = 0;
+  if (!try_decode_varint(p, end, len, err)) [[unlikely]] {
+    err_pos = p;
+    return false;
+  }
+  if (len > static_cast<size_t>(end - p)) [[unlikely]] {
+    err = errc::truncated_data;
+    err_pos = start;
+    return false;
+  }
+  out_len = static_cast<size_t>(len);
+  return true;
 }
 
 [[nodiscard]] inline expected<size_t, error> decode_length(
     codec::binary_cursor& cur) noexcept {
-  const size_t start_off = cur.offset();
-  auto len_res = decode_varint(cur);
-  if (!len_res) {
-    return unexpected<error>(len_res.error());
+  const std::byte* p = cur.cur();
+  const std::byte* err_pos = p;
+  size_t len = 0;
+  errc err{};
+  if (!try_decode_length(p, cur.end(), len, err, err_pos)) [[unlikely]] {
+    cur.restore(p);
+    return make_error(
+        err, static_cast<size_t>(err_pos - cur.begin()),
+        err == errc::truncated_data
+            ? std::string_view("length-delimited payload exceeds remaining bytes")
+            : std::string_view("varint length overflow"));
   }
-  if (*len_res > cur.remaining()) {
-    return make_error(errc::truncated_data, start_off,
-                      "length-delimited payload exceeds remaining bytes");
-  }
-  return static_cast<size_t>(*len_res);
+  cur.restore(p);
+  return len;
 }
 
 struct pb_tag {
@@ -129,35 +275,58 @@ struct pb_tag {
   wire_type type{wire_type::varint};
 };
 
-[[nodiscard]] inline expected<pb_tag, error> decode_tag(
-    codec::binary_cursor& cur, bool allow_end_group = false) noexcept {
-  const size_t start_off = cur.offset();
-  auto raw_res = decode_varint(cur);
-  if (!raw_res) {
-    return unexpected<error>(raw_res.error());
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_decode_tag(
+    const std::byte*& p, const std::byte* end, pb_tag& out, errc& err,
+    const std::byte*& err_pos, bool allow_end_group = false) noexcept {
+  const std::byte* start = p;
+  uint64_t raw = 0;
+  if (!try_decode_varint(p, end, raw, err)) [[unlikely]] {
+    err_pos = p;
+    return false;
   }
-  const uint64_t raw = *raw_res;
-  if (raw == 0 || raw > std::numeric_limits<uint32_t>::max()) {
-    return make_error(errc::invalid_field_number, start_off,
-                      "protobuf tag out of 32-bit range");
+  if (raw == 0 || raw > std::numeric_limits<uint32_t>::max()) [[unlikely]] {
+    err = errc::invalid_field_number;
+    err_pos = start;
+    return false;
   }
   const uint32_t u32 = static_cast<uint32_t>(raw);
   const uint8_t wt_raw = static_cast<uint8_t>(u32 & 0x7u);
-  if (wt_raw > static_cast<uint8_t>(wire_type::fixed32)) {
-    return make_error(errc::invalid_wire_type, start_off,
-                      "invalid protobuf wire type");
+  if (wt_raw > static_cast<uint8_t>(wire_type::fixed32)) [[unlikely]] {
+    err = errc::invalid_wire_type;
+    err_pos = start;
+    return false;
   }
   const wire_type wt = static_cast<wire_type>(wt_raw);
   const uint32_t field_no = u32 >> 3u;
-  if (field_no == 0 || field_no > max_field_number) {
-    return make_error(errc::invalid_field_number, start_off,
-                      "invalid protobuf field number 0");
+  if (field_no == 0 || field_no > max_field_number) [[unlikely]] {
+    err = errc::invalid_field_number;
+    err_pos = start;
+    return false;
   }
-  if (wt == wire_type::end_group && !allow_end_group) {
-    return make_error(errc::unmatched_group, start_off,
-                      "unexpected protobuf end_group tag");
+  if (wt == wire_type::end_group && !allow_end_group) [[unlikely]] {
+    err = errc::unmatched_group;
+    err_pos = start;
+    return false;
   }
-  return pb_tag{field_no, wt};
+  out.field_number = field_no;
+  out.type = wt;
+  return true;
+}
+
+[[nodiscard]] inline expected<pb_tag, error> decode_tag(
+    codec::binary_cursor& cur, bool allow_end_group = false) noexcept {
+  const std::byte* p = cur.cur();
+  const std::byte* err_pos = p;
+  pb_tag tag{};
+  errc err{};
+  if (!try_decode_tag(p, cur.end(), tag, err, err_pos, allow_end_group))
+      [[unlikely]] {
+    cur.restore(p);
+    return make_error(err, static_cast<size_t>(err_pos - cur.begin()),
+                      "invalid protobuf tag");
+  }
+  cur.restore(p);
+  return tag;
 }
 
 [[nodiscard]] inline expected<void, error> skip_unknown_field(

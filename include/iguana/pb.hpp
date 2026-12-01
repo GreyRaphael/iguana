@@ -1,6 +1,8 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,13 +26,13 @@ struct codec_traits<pb::format> {
   using read_options = pb::read_options;
 
   template <typename T>
-  [[nodiscard]] static expected<void, error> write(
+  [[nodiscard]] IGUANA_FORCE_INLINE static expected<void, error> write(
       const T& value, std::string& out, const write_options& opts = {}) {
     return pb::detail::write_pb_root(value, out, opts);
   }
 
   template <typename T>
-  [[nodiscard]] static expected<void, error> read(
+  [[nodiscard]] IGUANA_FORCE_INLINE static expected<void, error> read(
       T& value, std::string_view input, const read_options& opts = {}) {
     return pb::detail::read_pb_root(value, input, opts);
   }
@@ -41,7 +43,7 @@ struct codec_traits<pb::format> {
 namespace iguana {
 
 template <typename T>
-[[nodiscard]] inline expected<void, error> to_pb(
+[[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> to_pb(
     const T& value, std::string& output, const pb::write_options& opts = {}) {
   return codec::codec_traits<pb::format>::write(value, output, opts);
 }
@@ -58,7 +60,18 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] inline expected<void, error> from_pb(
+[[nodiscard]] IGUANA_FORCE_INLINE size_t pb_size(const T& value) {
+  return pb::detail::measure_pb_root(value);
+}
+
+template <typename T>
+[[nodiscard]] IGUANA_FORCE_INLINE expected<size_t, error> to_pb_to(
+    const T& value, std::span<std::byte> output) {
+  return pb::detail::write_pb_to_span(value, output);
+}
+
+template <typename T>
+[[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> from_pb(
     T& value, std::string_view input, const pb::read_options& opts = {}) {
   return codec::codec_traits<pb::format>::read(value, input, opts);
 }

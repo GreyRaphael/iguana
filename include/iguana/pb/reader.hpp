@@ -5,6 +5,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -12,6 +13,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "iguana/codec/cursor.hpp"
 #include "iguana/core/concepts.hpp"
@@ -24,74 +26,136 @@
 
 namespace iguana::pb::detail {
 
+template <typename ElemT, encoding_mode Mode>
+[[nodiscard]] consteval size_t fixed_read_elem_wire_size() noexcept {
+  using U = std::remove_cvref_t<ElemT>;
+  if constexpr (std::same_as<U, fixed32> || std::same_as<U, sfixed32> ||
+                std::same_as<U, float>) {
+    return 4;
+  }
+  else if constexpr (std::same_as<U, fixed64> || std::same_as<U, sfixed64> ||
+                     std::same_as<U, double>) {
+    return 8;
+  }
+  else if constexpr (Mode == encoding_mode::fixed &&
+                     (sizeof(U) == 4 || sizeof(U) == 8)) {
+    return sizeof(U);
+  }
+  else {
+    return 0;
+  }
+}
+
 template <encoding_mode Mode, typename T>
-[[nodiscard]] inline expected<void, error> read_scalar_payload(
-    codec::binary_cursor& cur, T& val) noexcept {
+[[nodiscard]] IGUANA_FORCE_INLINE bool try_read_scalar_payload(
+    const std::byte*& p, const std::byte* end, T& val, errc& err) noexcept {
   using U = std::remove_cvref_t<T>;
   if constexpr (std::same_as<U, sint32>) {
-    auto v = decode_varint(cur);
-    if (!v) return unexpected<error>(v.error());
-    val.value = decode_zigzag32(static_cast<uint32_t>(*v));
-    return {};
+    uint64_t v = 0;
+    if (!try_decode_varint(p, end, v, err)) [[unlikely]] {
+      return false;
+    }
+    val.value = decode_zigzag32(static_cast<uint32_t>(v));
+    return true;
   }
   else if constexpr (std::same_as<U, sint64>) {
-    auto v = decode_varint(cur);
-    if (!v) return unexpected<error>(v.error());
-    val.value = decode_zigzag64(*v);
-    return {};
+    uint64_t v = 0;
+    if (!try_decode_varint(p, end, v, err)) [[unlikely]] {
+      return false;
+    }
+    val.value = decode_zigzag64(v);
+    return true;
   }
   else if constexpr (std::same_as<U, fixed32> || std::same_as<U, sfixed32> ||
                      std::same_as<U, fixed64> || std::same_as<U, sfixed64>) {
-    auto v = cur.read_le<typename U::value_type>();
-    if (!v) return unexpected<error>(v.error());
-    val.value = *v;
-    return {};
+    using VT = typename U::value_type;
+    if (static_cast<size_t>(end - p) < sizeof(VT)) [[unlikely]] {
+      err = errc::truncated_data;
+      return false;
+    }
+    VT raw{};
+    std::memcpy(&raw, p, sizeof(VT));
+    p += sizeof(VT);
+    val.value = iguana::detail::from_little_endian(raw);
+    return true;
   }
   else if constexpr (std::same_as<U, float> || std::same_as<U, double>) {
-    auto v = cur.read_le<U>();
-    if (!v) return unexpected<error>(v.error());
-    val = *v;
-    return {};
+    if (static_cast<size_t>(end - p) < sizeof(U)) [[unlikely]] {
+      err = errc::truncated_data;
+      return false;
+    }
+    U raw{};
+    std::memcpy(&raw, p, sizeof(U));
+    p += sizeof(U);
+    val = iguana::detail::from_little_endian(raw);
+    return true;
   }
   else if constexpr (Mode == encoding_mode::zigzag) {
-    auto v = decode_varint(cur);
-    if (!v) return unexpected<error>(v.error());
+    uint64_t v = 0;
+    if (!try_decode_varint(p, end, v, err)) [[unlikely]] {
+      return false;
+    }
     if constexpr (sizeof(U) <= 4) {
-      val = static_cast<U>(decode_zigzag32(static_cast<uint32_t>(*v)));
+      val = static_cast<U>(decode_zigzag32(static_cast<uint32_t>(v)));
     }
     else {
-      val = static_cast<U>(decode_zigzag64(*v));
+      val = static_cast<U>(decode_zigzag64(v));
     }
-    return {};
+    return true;
   }
   else if constexpr (Mode == encoding_mode::fixed) {
-    auto v = cur.read_le<U>();
-    if (!v) return unexpected<error>(v.error());
-    val = *v;
-    return {};
+    if (static_cast<size_t>(end - p) < sizeof(U)) [[unlikely]] {
+      err = errc::truncated_data;
+      return false;
+    }
+    U raw{};
+    std::memcpy(&raw, p, sizeof(U));
+    p += sizeof(U);
+    val = iguana::detail::from_little_endian(raw);
+    return true;
   }
   else if constexpr (bool_type<U>) {
-    auto v = decode_varint(cur);
-    if (!v) return unexpected<error>(v.error());
-    val = (*v != 0);
-    return {};
+    uint64_t v = 0;
+    if (!try_decode_varint(p, end, v, err)) [[unlikely]] {
+      return false;
+    }
+    val = (v != 0);
+    return true;
   }
   else if constexpr (integral_type<U>) {
-    auto v = decode_varint(cur);
-    if (!v) return unexpected<error>(v.error());
-    val = static_cast<U>(*v);
-    return {};
+    uint64_t v = 0;
+    if (!try_decode_varint(p, end, v, err)) [[unlikely]] {
+      return false;
+    }
+    val = static_cast<U>(v);
+    return true;
   }
   else if constexpr (enum_type<U>) {
-    auto v = decode_varint(cur);
-    if (!v) return unexpected<error>(v.error());
-    val = static_cast<U>(static_cast<std::underlying_type_t<U>>(*v));
-    return {};
+    uint64_t v = 0;
+    if (!try_decode_varint(p, end, v, err)) [[unlikely]] {
+      return false;
+    }
+    val = static_cast<U>(static_cast<std::underlying_type_t<U>>(v));
+    return true;
   }
   else {
     static_assert(sizeof(U) == 0, "unsupported scalar type in pb::reader");
-    return cur.make_err(errc::unsupported_type, "unsupported scalar type");
+    err = errc::unsupported_type;
+    return false;
   }
+}
+
+template <encoding_mode Mode, typename T>
+[[nodiscard]] inline expected<void, error> read_scalar_payload(
+    codec::binary_cursor& cur, T& val) noexcept {
+  const std::byte* p = cur.cur();
+  errc err{};
+  if (!try_read_scalar_payload<Mode>(p, cur.end(), val, err)) [[unlikely]] {
+    cur.restore(p);
+    return cur.make_err(err, "failed to decode scalar payload");
+  }
+  cur.restore(p);
+  return {};
 }
 
 template <typename T>
@@ -107,26 +171,40 @@ template <encoding_mode Mode, typename T>
   using U = std::remove_cvref_t<T>;
 
   if constexpr (is_packed_eligible<U>()) {
-    if (wt != scalar_wire_type<U, Mode>()) {
+    if (wt != scalar_wire_type<U, Mode>()) [[unlikely]] {
       return cur.make_err(errc::wire_type_mismatch,
                           "wire type mismatch for scalar field");
     }
-    return read_scalar_payload<Mode>(cur, val);
+    const std::byte* p = cur.cur();
+    errc err{};
+    if (!try_read_scalar_payload<Mode>(p, cur.end(), val, err)) [[unlikely]] {
+      cur.restore(p);
+      return cur.make_err(err, "failed to decode scalar field");
+    }
+    cur.restore(p);
+    return {};
   }
   else if constexpr (string_like<U>) {
-    if (wt != wire_type::length_delimited) {
+    if (wt != wire_type::length_delimited) [[unlikely]] {
       return cur.make_err(errc::wire_type_mismatch,
                           "expected length_delimited wire type for string");
     }
-    auto len_res = decode_length(cur);
-    if (!len_res) return unexpected<error>(len_res.error());
-    auto sv_res = cur.read_sv(*len_res);
-    if (!sv_res) return unexpected<error>(sv_res.error());
+    const std::byte* p = cur.cur();
+    const std::byte* err_pos = p;
+    size_t len = 0;
+    errc err{};
+    if (!try_decode_length(p, cur.end(), len, err, err_pos)) [[unlikely]] {
+      cur.restore(p);
+      return make_error(err, static_cast<size_t>(err_pos - cur.begin()),
+                        "invalid protobuf string length");
+    }
+    const std::string_view sv(reinterpret_cast<const char*>(p), len);
+    cur.restore(p + len);
     if constexpr (string_view_type<U>) {
-      val = *sv_res;
+      val = sv;
     }
     else {
-      val.assign(*sv_res);
+      val.assign(sv);
     }
     return {};
   }
@@ -153,35 +231,93 @@ template <encoding_mode Mode, typename T>
     if constexpr (is_packed_eligible<elem_t>()) {
       constexpr wire_type elem_wt = scalar_wire_type<elem_t, Mode>();
       if (wt == wire_type::length_delimited) {
-        auto len_res = decode_length(cur);
-        if (!len_res) return unexpected<error>(len_res.error());
-        auto sub_res = cur.sub_cursor(*len_res);
-        if (!sub_res) return unexpected<error>(sub_res.error());
-        auto& sub = *sub_res;
-        if constexpr (elem_wt == wire_type::fixed32) {
-          if (sub.remaining() % 4 != 0) {
-            return sub.make_err(errc::invalid_packed_length,
-                                "invalid packed fixed32 byte length");
+        const std::byte* p = cur.cur();
+        const std::byte* err_pos = p;
+        size_t sub_len = 0;
+        errc err{};
+        if (!try_decode_length(p, cur.end(), sub_len, err, err_pos))
+            [[unlikely]] {
+          cur.restore(p);
+          return make_error(err, static_cast<size_t>(err_pos - cur.begin()),
+                            "invalid packed field length");
+        }
+        const std::byte* sub_p = p;
+        const std::byte* const sub_end = p + sub_len;
+        cur.restore(sub_end);
+
+        if constexpr (elem_wt == wire_type::fixed32 ||
+                      elem_wt == wire_type::fixed64) {
+          constexpr size_t elem_sz =
+              (elem_wt == wire_type::fixed32) ? 4u : 8u;
+          if (sub_len % elem_sz != 0) [[unlikely]] {
+            return make_error(
+                errc::invalid_packed_length,
+                static_cast<size_t>(sub_p - cur.begin()),
+                elem_sz == 4u ? "invalid packed fixed32 byte length"
+                              : "invalid packed fixed64 byte length");
+          }
+          const size_t count = sub_len / elem_sz;
+          constexpr size_t bulk_sz = fixed_read_elem_wire_size<elem_t, Mode>();
+          if constexpr (bulk_sz > 0 &&
+                        std::endian::native == std::endian::little &&
+                        std::same_as<U, std::vector<elem_t>> &&
+                        sizeof(elem_t) == bulk_sz &&
+                        std::is_trivially_copyable_v<elem_t>) {
+            const size_t old_sz = val.size();
+            val.resize(old_sz + count);
+            if (sub_len > 0) {
+              std::memcpy(val.data() + old_sz, sub_p, sub_len);
+            }
+            return {};
+          }
+          else {
+            if constexpr (requires { val.reserve(size_t{}); }) {
+              val.reserve(val.size() + count);
+            }
+            while (sub_p < sub_end) {
+              elem_t elem{};
+              if (!try_read_scalar_payload<Mode>(sub_p, sub_end, elem, err))
+                  [[unlikely]] {
+                return make_error(err,
+                                  static_cast<size_t>(sub_p - cur.begin()),
+                                  "failed to decode packed fixed element");
+              }
+              val.push_back(std::move(elem));
+            }
+            return {};
           }
         }
-        else if constexpr (elem_wt == wire_type::fixed64) {
-          if (sub.remaining() % 8 != 0) {
-            return sub.make_err(errc::invalid_packed_length,
-                                "invalid packed fixed64 byte length");
+        else {
+          if constexpr (requires { val.reserve(size_t{}); }) {
+            size_t count = 0;
+            for (size_t i = 0; i < sub_len; ++i) {
+              count += static_cast<size_t>(
+                  std::to_integer<uint8_t>(sub_p[i]) < 0x80u);
+            }
+            val.reserve(val.size() + count);
           }
+          while (sub_p < sub_end) {
+            elem_t elem{};
+            if (!try_read_scalar_payload<Mode>(sub_p, sub_end, elem, err))
+                [[unlikely]] {
+              return make_error(err, static_cast<size_t>(sub_p - cur.begin()),
+                                "failed to decode packed varint element");
+            }
+            val.push_back(std::move(elem));
+          }
+          return {};
         }
-        while (!sub.eof()) {
-          elem_t elem{};
-          auto r = read_scalar_payload<Mode>(sub, elem);
-          if (!r) return r;
-          val.push_back(std::move(elem));
-        }
-        return {};
       }
       if (wt == elem_wt) {
+        const std::byte* p = cur.cur();
         elem_t elem{};
-        auto r = read_scalar_payload<Mode>(cur, elem);
-        if (!r) return r;
+        errc err{};
+        if (!try_read_scalar_payload<Mode>(p, cur.end(), elem, err))
+            [[unlikely]] {
+          cur.restore(p);
+          return cur.make_err(err, "failed to decode repeated scalar element");
+        }
+        cur.restore(p);
         val.push_back(std::move(elem));
         return {};
       }
@@ -189,7 +325,7 @@ template <encoding_mode Mode, typename T>
                           "wire type mismatch for repeated scalar field");
     }
     else {
-      if (wt != wire_type::length_delimited) {
+      if (wt != wire_type::length_delimited) [[unlikely]] {
         return cur.make_err(
             errc::wire_type_mismatch,
             "expected length_delimited wire type for repeated field");
@@ -202,7 +338,7 @@ template <encoding_mode Mode, typename T>
     }
   }
   else if constexpr (map_container<U>) {
-    if (wt != wire_type::length_delimited) {
+    if (wt != wire_type::length_delimited) [[unlikely]] {
       return cur.make_err(errc::wire_type_mismatch,
                           "expected length_delimited wire type for map entry");
     }
@@ -241,15 +377,22 @@ template <encoding_mode Mode, typename T>
     return {};
   }
   else if constexpr (refl::reflectable<U>) {
-    if (wt != wire_type::length_delimited) {
+    if (wt != wire_type::length_delimited) [[unlikely]] {
       return cur.make_err(errc::wire_type_mismatch,
                           "expected length_delimited wire type for message");
     }
-    auto len_res = decode_length(cur);
-    if (!len_res) return unexpected<error>(len_res.error());
-    auto sub_res = cur.sub_cursor(*len_res);
-    if (!sub_res) return unexpected<error>(sub_res.error());
-    return read_pb_message(*sub_res, val, opts, depth + 1);
+    const std::byte* p = cur.cur();
+    const std::byte* err_pos = p;
+    size_t len = 0;
+    errc err{};
+    if (!try_decode_length(p, cur.end(), len, err, err_pos)) [[unlikely]] {
+      cur.restore(p);
+      return make_error(err, static_cast<size_t>(err_pos - cur.begin()),
+                        "invalid nested protobuf message length");
+    }
+    codec::binary_cursor sub(cur.begin(), p, p + len);
+    cur.restore(p + len);
+    return read_pb_message(sub, val, opts, depth + 1);
   }
   else {
     static_assert(sizeof(U) == 0, "unsupported type in pb::reader");
@@ -258,7 +401,7 @@ template <encoding_mode Mode, typename T>
 }
 
 template <typename T, size_t EntryIdx>
-[[nodiscard]] expected<void, error> invoke_pb_entry(
+[[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> invoke_pb_entry(
     T& msg, codec::binary_cursor& cur, wire_type wt, uint32_t field_no,
     const read_options& opts, uint32_t depth) {
   using Meta = pb_meta<T>;
@@ -282,12 +425,82 @@ template <typename T, size_t EntryIdx>
   }
 }
 
+template <typename U, size_t Base, size_t Count>
+[[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> dispatch_pb_switch(
+    size_t idx, U& msg, codec::binary_cursor& cur, wire_type wt, uint32_t fn,
+    const read_options& opts, uint32_t depth) {
+  if constexpr (Count == 0) {
+    (void)idx;
+    (void)msg;
+    (void)wt;
+    (void)fn;
+    (void)opts;
+    (void)depth;
+    return cur.make_err(errc::invalid_field_number,
+                        "invalid protobuf field dispatch index");
+  }
+  else if constexpr (Count <= 8) {
+    switch (idx - Base) {
+      case 0:
+        return invoke_pb_entry<U, Base + 0>(msg, cur, wt, fn, opts, depth);
+      case 1:
+        if constexpr (Count > 1) {
+          return invoke_pb_entry<U, Base + 1>(msg, cur, wt, fn, opts, depth);
+        }
+        break;
+      case 2:
+        if constexpr (Count > 2) {
+          return invoke_pb_entry<U, Base + 2>(msg, cur, wt, fn, opts, depth);
+        }
+        break;
+      case 3:
+        if constexpr (Count > 3) {
+          return invoke_pb_entry<U, Base + 3>(msg, cur, wt, fn, opts, depth);
+        }
+        break;
+      case 4:
+        if constexpr (Count > 4) {
+          return invoke_pb_entry<U, Base + 4>(msg, cur, wt, fn, opts, depth);
+        }
+        break;
+      case 5:
+        if constexpr (Count > 5) {
+          return invoke_pb_entry<U, Base + 5>(msg, cur, wt, fn, opts, depth);
+        }
+        break;
+      case 6:
+        if constexpr (Count > 6) {
+          return invoke_pb_entry<U, Base + 6>(msg, cur, wt, fn, opts, depth);
+        }
+        break;
+      case 7:
+        if constexpr (Count > 7) {
+          return invoke_pb_entry<U, Base + 7>(msg, cur, wt, fn, opts, depth);
+        }
+        break;
+      default:
+        break;
+    }
+    return cur.make_err(errc::invalid_field_number,
+                        "invalid protobuf field dispatch index");
+  }
+  else {
+    constexpr size_t Mid = Count / 2;
+    if (idx < Base + Mid) {
+      return dispatch_pb_switch<U, Base, Mid>(idx, msg, cur, wt, fn, opts,
+                                              depth);
+    }
+    return dispatch_pb_switch<U, Base + Mid, Count - Mid>(idx, msg, cur, wt,
+                                                          fn, opts, depth);
+  }
+}
+
 template <typename T>
 [[nodiscard]] expected<void, error> read_pb_message(codec::binary_cursor& cur,
                                                     T& msg,
                                                     const read_options& opts,
                                                     uint32_t depth) {
-  if (depth > opts.max_depth) {
+  if (depth > opts.max_depth) [[unlikely]] {
     return cur.make_err(errc::max_depth_exceeded,
                         "protobuf message nesting exceeds max_depth");
   }
@@ -295,14 +508,21 @@ template <typename T>
   using Meta = pb_meta<U>;
 
   size_t hint_idx = 0;
-  while (!cur.eof()) {
-    const std::byte* field_start = cur.cur();
-    auto tag_res = decode_tag(cur);
-    if (!tag_res) {
-      return unexpected<error>(tag_res.error());
+  const std::byte* p = cur.cur();
+  const std::byte* const end = cur.end();
+  while (p < end) {
+    const std::byte* field_start = p;
+    pb_tag tag{};
+    errc tag_err{};
+    const std::byte* err_pos = p;
+    if (!try_decode_tag(p, end, tag, tag_err, err_pos)) [[unlikely]] {
+      cur.restore(p);
+      return make_error(tag_err, static_cast<size_t>(err_pos - cur.begin()),
+                        "invalid protobuf tag");
     }
-    const uint32_t fn = tag_res->field_number;
-    const wire_type wt = tag_res->type;
+    cur.restore(p);
+    const uint32_t fn = tag.field_number;
+    const wire_type wt = tag.type;
 
     if constexpr (Meta::wire_count == 0) {
       auto sk = skip_unknown_field(cur, wt, fn, depth, opts.max_depth);
@@ -312,22 +532,23 @@ template <typename T>
         uf.append(reinterpret_cast<const char*>(field_start),
                   static_cast<size_t>(cur.cur() - field_start));
       }
+      p = cur.cur();
     }
     else {
       std::optional<size_t> found_idx;
       if (hint_idx < Meta::wire_count &&
-          Meta::entries[hint_idx].field_number == fn) {
+          Meta::entries[hint_idx].field_number == fn) [[likely]] {
         found_idx = hint_idx;
       }
-      else if (hint_idx + 1 < Meta::wire_count &&
-               Meta::entries[hint_idx + 1].field_number == fn) {
-        found_idx = hint_idx + 1;
+      else if (hint_idx > 0 &&
+               Meta::entries[hint_idx - 1].field_number == fn) {
+        found_idx = hint_idx - 1;
       }
       else {
         found_idx = Meta::tag_map.find(fn);
       }
 
-      if (!found_idx) {
+      if (!found_idx) [[unlikely]] {
         auto sk = skip_unknown_field(cur, wt, fn, depth, opts.max_depth);
         if (!sk) return sk;
         if constexpr (Meta::has_unknown_fields) {
@@ -336,24 +557,34 @@ template <typename T>
           uf.append(reinterpret_cast<const char*>(field_start),
                     static_cast<size_t>(cur.cur() - field_start));
         }
+        p = cur.cur();
         continue;
       }
 
-      hint_idx = *found_idx;
-      using handler_t = expected<void, error> (*)(
-          U&, codec::binary_cursor&, wire_type, uint32_t, const read_options&,
-          uint32_t);
-      constexpr auto dispatch_table =
-          []<size_t... Is>(std::index_sequence<Is...>) {
-            return std::array<handler_t, Meta::wire_count>{
-                &invoke_pb_entry<U, Is>...};
-          }(std::make_index_sequence<Meta::wire_count>{});
-
-      auto res =
-          dispatch_table[*found_idx](msg, cur, wt, fn, opts, depth);
-      if (!res) {
-        return res;
+      hint_idx = *found_idx + 1;
+      if constexpr (Meta::wire_count <= 32) {
+        auto res = dispatch_pb_switch<U, 0, Meta::wire_count>(
+            *found_idx, msg, cur, wt, fn, opts, depth);
+        if (!res) [[unlikely]] {
+          return res;
+        }
       }
+      else {
+        using handler_t = expected<void, error> (*)(
+            U&, codec::binary_cursor&, wire_type, uint32_t, const read_options&,
+            uint32_t);
+        constexpr auto dispatch_table =
+            []<size_t... Is>(std::index_sequence<Is...>) {
+              return std::array<handler_t, Meta::wire_count>{
+                  &invoke_pb_entry<U, Is>...};
+            }(std::make_index_sequence<Meta::wire_count>{});
+
+        auto res = dispatch_table[*found_idx](msg, cur, wt, fn, opts, depth);
+        if (!res) [[unlikely]] {
+          return res;
+        }
+      }
+      p = cur.cur();
     }
   }
   return {};
