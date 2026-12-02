@@ -342,9 +342,10 @@ struct pb_meta {
 
  private:
   template <typename FI>
-  static consteval uint32_t field_tag_or(uint32_t fallback) noexcept {
+  static constexpr uint32_t field_tag_or(uint32_t fallback) noexcept {
     if constexpr (FI::template has_attr_if<is_tag_attr>) {
-      return FI::template get_attr_if<is_tag_attr>().value;
+      constexpr auto tag = FI::template get_attr_if<is_tag_attr>();
+      return tag.value;
     }
     else {
       return fallback;
@@ -353,7 +354,7 @@ struct pb_meta {
 
   template <typename FI, size_t I, size_t KAlts, size_t AltOffset,
             encoding_mode Mode>
-  static consteval void append_oneof_entries(
+  static constexpr void append_oneof_entries(
       std::array<pb_entry_desc, wire_count>& arr, size_t& out_idx,
       uint32_t& next_auto_tag) {
     if constexpr (FI::template has_attr_if<is_oneof_attr>) {
@@ -388,7 +389,7 @@ struct pb_meta {
   }
 
   template <size_t I>
-  static consteval void append_field_entries(
+  static constexpr void append_field_entries(
       std::array<pb_entry_desc, wire_count>& arr, size_t& out_idx,
       uint32_t& next_auto_tag) {
     if constexpr (!is_unknown_field_at<I>()) {
@@ -416,14 +417,20 @@ struct pb_meta {
     }
   }
 
+  template <size_t... Is>
+  static constexpr void build_entries_impl(
+      std::array<pb_entry_desc, wire_count>& arr, size_t& out_idx,
+      uint32_t& next_auto_tag, std::index_sequence<Is...>) {
+    (append_field_entries<Is>(arr, out_idx, next_auto_tag), ...);
+  }
+
   static consteval std::array<pb_entry_desc, wire_count> build_entries() {
     std::array<pb_entry_desc, wire_count> arr{};
     if constexpr (wire_count > 0) {
       size_t out_idx = 0;
       uint32_t next_auto_tag = 1;
-      [&]<size_t... Is>(std::index_sequence<Is...>) {
-        (append_field_entries<Is>(arr, out_idx, next_auto_tag), ...);
-      }(std::make_index_sequence<refl_count>{});
+      build_entries_impl(arr, out_idx, next_auto_tag,
+                         std::make_index_sequence<refl_count>{});
 
       // Validate uniqueness of all field numbers at compile time
       for (size_t i = 0; i < wire_count; ++i) {
