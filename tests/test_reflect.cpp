@@ -16,8 +16,12 @@
 #include <variant>
 #include <vector>
 
-#include "iguana/reflect/enum_reflect.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "iguana/core/attrs.hpp"
+#include "iguana/core/error.hpp"
+#include "iguana/core/expected.hpp"
+#include "iguana/pb/schema.hpp"
+#include "refl/enum_reflect.hpp"
+#include "refl/meta.hpp"
 
 namespace test_ns {
 
@@ -60,7 +64,7 @@ struct many_fields {
   int f10, f11, f12, f13, f14, f15, f16, f17, f18, f19;
 };
 
-struct custom_tag_attr : iguana::refl::attr_tag {
+struct custom_tag_attr : refl::attr_tag {
   int tag_no;
 };
 
@@ -78,7 +82,6 @@ class non_aggregate_user {
   bool operator==(const non_aggregate_user&) const = default;
 };
 
-// Reserved intrusive/private reflection extension hook verification
 class intrusive_sample {
  public:
   intrusive_sample() = default;
@@ -88,11 +91,11 @@ class intrusive_sample {
   const std::string& b() const { return b_; }
 
  private:
-  friend struct iguana::refl::reflect_access;
-  static constexpr auto iguana_reflect_fields() noexcept {
+  friend struct refl::reflect_access;
+  static constexpr auto refl_fields() noexcept {
     return std::make_tuple(
-        iguana::field<&intrusive_sample::a_>(iguana::alias<"alpha">),
-        iguana::field<&intrusive_sample::b_>());
+        refl::field<&intrusive_sample::a_>(refl::alias<"alpha">),
+        refl::field<&intrusive_sample::b_>(iguana::binary));
   }
 
   int a_{0};
@@ -112,36 +115,38 @@ enum class custom_named_enum { low = 1, high = 2 };
 }  // namespace test_ns
 
 template <>
-struct iguana::meta_config<test_ns::non_aggregate_user> {
+struct refl::meta_config<test_ns::non_aggregate_user> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&test_ns::non_aggregate_user::id_>(
-          iguana::alias<"user_id">, iguana::required,
+      refl::field<&test_ns::non_aggregate_user::id_>(
+          refl::alias<"user_id">, refl::required,
           test_ns::custom_tag_attr{{}, 1}),
-      iguana::field<&test_ns::non_aggregate_user::name_>(
-          iguana::alias<"name">, test_ns::custom_tag_attr{{}, 2}),
-      iguana::field<&test_ns::non_aggregate_user::secret_>(
-          iguana::alias<"secret">),
-      iguana::field<&test_ns::non_aggregate_user::ignored_>(iguana::skip));
+      refl::field<&test_ns::non_aggregate_user::name_>(
+          refl::alias<"name">, test_ns::custom_tag_attr{{}, 2}),
+      refl::field<&test_ns::non_aggregate_user::secret_>(
+          refl::alias<"secret">),
+      refl::field<&test_ns::non_aggregate_user::ignored_>(refl::skip));
 };
 
 template <>
-struct iguana::enum_config<test_ns::sparse_status> {
+struct refl::enum_config<test_ns::sparse_status> {
   static constexpr std::array values = {
       test_ns::sparse_status::ok, test_ns::sparse_status::not_found,
       test_ns::sparse_status::server_error};
 };
 
 template <>
-struct iguana::enum_config<test_ns::custom_named_enum> {
+struct refl::enum_config<test_ns::custom_named_enum> {
   static constexpr std::array entries = {
       std::pair{test_ns::custom_named_enum::low, std::string_view{"LOW"}},
       std::pair{test_ns::custom_named_enum::high, std::string_view{"HIGH"}},
   };
 };
 
-using namespace iguana;
+TEST_CASE("iguana expected integration and empty/simple aggregate reflection") {
+  static_assert(refl::expected_void_like<iguana::expected<void, iguana::error>>);
+  static_assert(!refl::reflectable<iguana::pb::sint32>);
+  static_assert(!refl::reflectable<iguana::pb::fixed64>);
 
-TEST_CASE("empty and simple aggregate reflection") {
   static_assert(refl::reflectable<test_ns::empty_struct>);
   static_assert(refl::meta<test_ns::empty_struct>::count == 0);
 
@@ -170,14 +175,15 @@ TEST_CASE("empty and simple aggregate reflection") {
   CHECK(!refl::dispatch_by_name(pt, "missing", [](auto&) {}));
 }
 
-TEST_CASE("complex aggregate field counting and name extraction") {
+TEST_CASE("complex aggregate field counting and iguana::expected dispatch") {
   using M = refl::meta<test_ns::complex_aggregate>;
   static_assert(M::count == 19);
   static_assert(M::names[0] == "id");
   static_assert(M::names[10] == "var");
   static_assert(M::names[16] == "inner");
   static_assert(M::names[17] == "c_arr");
-  static_assert(M::names[18] == "class");  // stripped ___
+  static_assert(M::names[18] == "class");
+  static_assert(M::field_info<18>::raw_name == "___class");
 
   test_ns::complex_aggregate obj{};
   obj.id = 7;
@@ -189,7 +195,8 @@ TEST_CASE("complex aggregate field counting and name extraction") {
 
   size_t hint = 0;
   auto set_res = refl::dispatch_by_name_with_hint(
-      obj, "class", hint, [&](auto& field, auto info) -> expected<void, error> {
+      obj, "class", hint,
+      [&](auto& field, auto info) -> iguana::expected<void, iguana::error> {
         if constexpr (std::same_as<std::remove_cvref_t<decltype(field)>, int>) {
           field = 88;
         }
@@ -226,7 +233,7 @@ TEST_CASE("non-aggregate meta_config with alias, skip, required, custom attrs") 
   static_assert(refl::reflectable<test_ns::non_aggregate_user>);
 
   using M = refl::meta<test_ns::non_aggregate_user>;
-  static_assert(M::count == 3);  // ignored_ is skipped
+  static_assert(M::count == 3);
   static_assert(M::names[0] == "user_id");
   static_assert(M::names[1] == "name");
   static_assert(M::names[2] == "secret");
@@ -270,13 +277,14 @@ TEST_CASE("non-aggregate meta_config with alias, skip, required, custom attrs") 
   CHECK(!refl::dispatch_by_name(u, "ignored_", [](auto&) {}));
 }
 
-TEST_CASE("reserved intrusive private reflection hook") {
+TEST_CASE("intrusive reflect_access and iguana::binary attribute") {
   static_assert(refl::has_intrusive_meta<test_ns::intrusive_sample>);
   static_assert(refl::reflectable<test_ns::intrusive_sample>);
   using M = refl::meta<test_ns::intrusive_sample>;
   static_assert(M::count == 2);
   static_assert(M::names[0] == "alpha");
   static_assert(M::names[1] == "b_");
+  static_assert(M::field_info<1>::has_attr<iguana::binary_t>);
 
   test_ns::intrusive_sample s;
   CHECK(refl::dispatch_by_name(s, "alpha", [](auto& f) {
@@ -294,18 +302,21 @@ TEST_CASE("reserved intrusive private reflection hook") {
 }
 
 TEST_CASE("enum reflection auto, sparse config, and custom entries") {
-  static_assert(enum_to_name(test_ns::color::red) == "red");
-  static_assert(enum_to_name(test_ns::color::blue) == "blue");
-  static_assert(name_to_enum<test_ns::color>("green") == test_ns::color::green);
-  static_assert(!name_to_enum<test_ns::color>("yellow").has_value());
+  static_assert(refl::enum_to_name(test_ns::color::red) == "red");
+  static_assert(refl::enum_to_name(test_ns::color::blue) == "blue");
+  static_assert(refl::name_to_enum<test_ns::color>("green") ==
+                test_ns::color::green);
+  static_assert(!refl::name_to_enum<test_ns::color>("yellow").has_value());
 
-  static_assert(enum_to_name(test_ns::sparse_status::not_found) == "not_found");
-  static_assert(name_to_enum<test_ns::sparse_status>("server_error") ==
+  static_assert(refl::enum_to_name(test_ns::sparse_status::not_found) ==
+                "not_found");
+  static_assert(refl::name_to_enum<test_ns::sparse_status>("server_error") ==
                 test_ns::sparse_status::server_error);
-  CHECK(!enum_to_name(static_cast<test_ns::sparse_status>(999)).has_value());
+  CHECK(!refl::enum_to_name(static_cast<test_ns::sparse_status>(999))
+             .has_value());
 
-  static_assert(enum_to_name(test_ns::custom_named_enum::low) == "LOW");
-  static_assert(name_to_enum<test_ns::custom_named_enum>("HIGH") ==
+  static_assert(refl::enum_to_name(test_ns::custom_named_enum::low) == "LOW");
+  static_assert(refl::name_to_enum<test_ns::custom_named_enum>("HIGH") ==
                 test_ns::custom_named_enum::high);
 }
 

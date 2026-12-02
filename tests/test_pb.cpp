@@ -98,27 +98,27 @@ struct sv_msg {
 }  // namespace pb_test
 
 template <>
-struct iguana::meta_config<pb_test::schema_configured> {
+struct refl::meta_config<pb_test::schema_configured> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&pb_test::schema_configured::id_>(
-          iguana::alias<"id">, iguana::pb::tag<1>, iguana::pb::zigzag),
-      iguana::field<&pb_test::schema_configured::ts_>(
-          iguana::alias<"ts">, iguana::pb::tag<5>, iguana::pb::fixed),
-      iguana::field<&pb_test::schema_configured::payload_>(
-          iguana::alias<"payload">, iguana::pb::tag<10>, iguana::pb::bytes),
-      iguana::field<&pb_test::schema_configured::choice_>(
-          iguana::alias<"choice">, iguana::pb::oneof<20, 21>),
-      iguana::field<&pb_test::schema_configured::unknown_>(
+      refl::field<&pb_test::schema_configured::id_>(
+          refl::alias<"id">, iguana::pb::tag<1>, iguana::pb::zigzag),
+      refl::field<&pb_test::schema_configured::ts_>(
+          refl::alias<"ts">, iguana::pb::tag<5>, iguana::pb::fixed),
+      refl::field<&pb_test::schema_configured::payload_>(
+          refl::alias<"payload">, iguana::pb::tag<10>, iguana::pb::bytes),
+      refl::field<&pb_test::schema_configured::choice_>(
+          refl::alias<"choice">, iguana::pb::oneof<20, 21>),
+      refl::field<&pb_test::schema_configured::unknown_>(
           iguana::pb::unknown_fields),
-      iguana::field<&pb_test::schema_configured::skipped_local_>(iguana::skip));
+      refl::field<&pb_test::schema_configured::skipped_local_>(refl::skip));
 };
 
 template <>
-struct iguana::meta_config<pb_test::sparse_tags> {
+struct refl::meta_config<pb_test::sparse_tags> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&pb_test::sparse_tags::a>(iguana::pb::tag<1>),
-      iguana::field<&pb_test::sparse_tags::b>(iguana::pb::tag<500>),
-      iguana::field<&pb_test::sparse_tags::c>(iguana::pb::tag<100000>));
+      refl::field<&pb_test::sparse_tags::a>(iguana::pb::tag<1>),
+      refl::field<&pb_test::sparse_tags::b>(iguana::pb::tag<500>),
+      refl::field<&pb_test::sparse_tags::c>(iguana::pb::tag<100000>));
 };
 
 namespace {

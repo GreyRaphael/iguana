@@ -4,11 +4,11 @@
 
 ## 核心特性
 
-- **纯 C++20+ Header-Only & 零第三方依赖**：仅依赖 C++20 标准库（`<charconv>`、`<bit>`、`<concepts>`、`<ranges>` 等），不依赖 `frozen`、`fast_float`、`dragonbox` 或其他外部库。
+- **纯 C++20+ Header-Only & 零第三方运行时依赖**：基于标准库与独立的 C++20+ 反射库 [`refl`](https://github.com/GreyRaphael/refl)（Git Submodule），不依赖 `frozen`、`fast_float`、`dragonbox` 等外部库。
 - **零宏无侵入反射 & 统一 IR**：
   - 聚合体结构体开箱即用，无需任何宏或模板注册。
-  - 非聚合体、字段别名（`alias`）、跳过字段（`skip`）、必填校验（`required`）、二进制字节流标记（`iguana::binary`）、Protobuf 标签与编码策略均通过非侵入式 `iguana::meta_config<T>` 声明。
-  - 预留 `reflect_access`（未来私有成员支持）与 `backend_cxx26`（C++26 `<meta>` P2996）扩展接口。
+  - 非聚合体、字段别名（`refl::alias`）、跳过字段（`refl::skip`）、必填校验（`refl::required`）、二进制字节流标记（`iguana::binary`）、Protobuf 标签与编码策略均通过非侵入式 `refl::meta_config<T>` 声明。
+  - 通过 `refl::reflect_access`（无宏私有成员反射）与 `refl::detail::backend_cxx26`（C++26 `<meta>` P2996）平滑扩展。
 - **零未定义行为（Zero-UB）**：
   - 彻底移除 STL 私有成员 Hack、字节偏移指针算术强转以及未对齐 `reinterpret_cast`。
   - 查找表使用纯 `consteval` 自研 `static_string_map` / `static_int_map`，分派采用编译期函数指针表。
@@ -71,6 +71,8 @@ int main() {
 ## 构建与测试
 
 ```bash
+git clone --recursive https://github.com/GreyRaphael/iguana.git
+cd iguana
 cmake -B build -G Ninja
 cmake --build build
 ctest --test-dir build --output-on-failure
@@ -115,4 +117,4 @@ FetchContent_MakeAvailable(iguana)
 target_link_libraries(your_app PRIVATE iguana::iguana)
 ```
 
-作为子项目引入时，`IGUANA_BUILD_TESTS` 与 `IGUANA_BUILD_EXAMPLES` 自动默认为 `OFF`；也可以直接从 [GitHub Releases](https://github.com/GreyRaphael/iguana/releases) 下载 `iguana-v1.0.2-headers.tar.gz` / `.zip` 解压至项目 `third_party/`，通过 `-Ithird_party` 零 CMake 引入 `#include "iguana/iguana.hpp"`。
+作为子项目引入时，`IGUANA_BUILD_TESTS` 与 `IGUANA_BUILD_EXAMPLES` 自动默认为 `OFF`；也可以直接从 [GitHub Releases](https://github.com/GreyRaphael/iguana/releases) 下载 `iguana-v1.0.2-headers.tar.gz` / `.zip` 解压至项目 `third_party/`（内含 `iguana/` 与 `refl/` 头文件），通过 `-Ithird_party` 零 CMake 引入 `#include "iguana/iguana.hpp"`。

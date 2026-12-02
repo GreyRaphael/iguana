@@ -96,21 +96,21 @@ struct custom_point {
 }  // namespace msgpack_test
 
 template <>
-struct iguana::meta_config<msgpack_test::binary_packet> {
+struct refl::meta_config<msgpack_test::binary_packet> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&msgpack_test::binary_packet::seq>(),
-      iguana::field<&msgpack_test::binary_packet::payload>(),
-      iguana::field<&msgpack_test::binary_packet::digest>(),
-      iguana::field<&msgpack_test::binary_packet::raw_secret>(iguana::binary),
-      iguana::field<&msgpack_test::binary_packet::label>(iguana::alias<"lbl">));
+      refl::field<&msgpack_test::binary_packet::seq>(),
+      refl::field<&msgpack_test::binary_packet::payload>(),
+      refl::field<&msgpack_test::binary_packet::digest>(),
+      refl::field<&msgpack_test::binary_packet::raw_secret>(iguana::binary),
+      refl::field<&msgpack_test::binary_packet::label>(refl::alias<"lbl">));
 };
 
 template <>
-struct iguana::meta_config<msgpack_test::required_record> {
+struct refl::meta_config<msgpack_test::required_record> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&msgpack_test::required_record::id>(iguana::required),
-      iguana::field<&msgpack_test::required_record::name>(iguana::required),
-      iguana::field<&msgpack_test::required_record::score>());
+      refl::field<&msgpack_test::required_record::id>(refl::required),
+      refl::field<&msgpack_test::required_record::name>(refl::required),
+      refl::field<&msgpack_test::required_record::score>());
 };
 
 template <>

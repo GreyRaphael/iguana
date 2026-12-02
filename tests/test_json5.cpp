@@ -51,12 +51,12 @@ struct custom_vec2 {
 }  // namespace json5_test
 
 template <>
-struct iguana::meta_config<json5_test::custom_obj> {
+struct refl::meta_config<json5_test::custom_obj> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&json5_test::custom_obj::val_>(
-          iguana::alias<"$id_1">, iguana::required),
-      iguana::field<&json5_test::custom_obj::name_>(
-          iguana::alias<"non-ident key">));
+      refl::field<&json5_test::custom_obj::val_>(
+          refl::alias<"$id_1">, refl::required),
+      refl::field<&json5_test::custom_obj::name_>(
+          refl::alias<"non-ident key">));
 };
 
 template <>

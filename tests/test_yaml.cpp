@@ -72,13 +72,13 @@ class auth_policy {
 }  // namespace yaml_test
 
 template <>
-struct iguana::meta_config<yaml_test::auth_policy> {
+struct refl::meta_config<yaml_test::auth_policy> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&yaml_test::auth_policy::issuer_>(
-          iguana::alias<"issuer">, iguana::required),
-      iguana::field<&yaml_test::auth_policy::ttl_sec_>(
-          iguana::alias<"ttl_seconds">, iguana::required),
-      iguana::field<&yaml_test::auth_policy::internal_ver_>(iguana::skip));
+      refl::field<&yaml_test::auth_policy::issuer_>(
+          refl::alias<"issuer">, refl::required),
+      refl::field<&yaml_test::auth_policy::ttl_sec_>(
+          refl::alias<"ttl_seconds">, refl::required),
+      refl::field<&yaml_test::auth_policy::internal_ver_>(refl::skip));
 };
 
 using namespace iguana;

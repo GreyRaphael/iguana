@@ -23,7 +23,7 @@
 #include "iguana/core/expected.hpp"
 #include "iguana/pb/schema.hpp"
 #include "iguana/pb/wire.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "refl/meta.hpp"
 
 namespace iguana::pb::detail {
 

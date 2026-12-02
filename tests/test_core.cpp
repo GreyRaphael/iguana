@@ -14,8 +14,8 @@
 #include "iguana/core/config.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
-#include "iguana/core/static_map.hpp"
 #include "iguana/core/utf8.hpp"
+#include "refl/static_map.hpp"
 
 using namespace iguana;
 
@@ -244,11 +244,11 @@ TEST_CASE("utf8 encoding, surrogate pairs, and validation") {
 }
 
 TEST_CASE("static_string_map empty, small linear, and large hash") {
-  static constexpr detail::static_string_map<0> empty_map{};
+  static constexpr refl::static_string_map<0> empty_map{};
   static_assert(empty_map.empty());
   static_assert(!empty_map.find("a").has_value());
 
-  static constexpr detail::static_string_map<4> small_map(
+  static constexpr refl::static_string_map<4> small_map(
       std::array<std::string_view, 4>{"id", "name", "email", "active"});
   static_assert(small_map.find("id") == 0);
   static_assert(small_map.find("active") == 3);
@@ -257,7 +257,7 @@ TEST_CASE("static_string_map empty, small linear, and large hash") {
   static constexpr std::array<std::string_view, 20> big_keys{
       "f00", "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09",
       "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19"};
-  static constexpr detail::static_string_map<20> big_map(big_keys);
+  static constexpr refl::static_string_map<20> big_map(big_keys);
   static_assert(big_map.use_hash);
   static_assert(big_map.find("f00") == 0);
   static_assert(big_map.find("f19") == 19);
@@ -270,19 +270,19 @@ TEST_CASE("static_string_map empty, small linear, and large hash") {
 }
 
 TEST_CASE("static_int_map dense and sparse") {
-  static constexpr std::array<detail::int_map_entry<uint32_t>, 4> dense_entries{
+  static constexpr std::array<refl::int_map_entry<uint32_t>, 4> dense_entries{
       {{1, 0}, {2, 1}, {5, 2}, {10, 3}}};
-  static constexpr auto dense_map = detail::make_static_int_map<dense_entries>();
+  static constexpr auto dense_map = refl::make_static_int_map<dense_entries>();
   static_assert(decltype(dense_map)::is_dense);
   static_assert(dense_map.find(1) == 0);
   static_assert(dense_map.find(5) == 2);
   static_assert(!dense_map.find(3).has_value());
   static_assert(!dense_map.find(99).has_value());
 
-  static constexpr std::array<detail::int_map_entry<int32_t>, 4> sparse_entries{
+  static constexpr std::array<refl::int_map_entry<int32_t>, 4> sparse_entries{
       {{-100, 0}, {1, 1}, {1000, 2}, {500000, 3}}};
   static constexpr auto sparse_map =
-      detail::make_static_int_map<sparse_entries>();
+      refl::make_static_int_map<sparse_entries>();
   static_assert(!decltype(sparse_map)::is_dense);
   static_assert(sparse_map.find(-100) == 0);
   static_assert(sparse_map.find(1000) == 2);

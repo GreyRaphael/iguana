@@ -16,12 +16,13 @@
 #include "iguana/cbor/wire.hpp"
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/sink.hpp"
+#include "iguana/core/attrs.hpp"
 #include "iguana/core/concepts.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
-#include "iguana/reflect/attrs.hpp"
-#include "iguana/reflect/enum_reflect.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "refl/attrs.hpp"
+#include "refl/enum_reflect.hpp"
+#include "refl/meta.hpp"
 
 namespace iguana::cbor::detail {
 
@@ -234,7 +235,7 @@ template <bool AsBinary, typename T, typename Buffer>
       return refl::for_each_field(
           val, [&](const auto& field, auto info) -> expected<void, error> {
             constexpr bool is_bin =
-                decltype(info)::template has_attr<refl::binary_t>;
+                decltype(info)::template has_attr<iguana::binary_t>;
             return write_cbor_value<is_bin>(sink, field, opts);
           });
     }
@@ -244,7 +245,7 @@ template <bool AsBinary, typename T, typename Buffer>
           val, [&](const auto& field, auto info) -> expected<void, error> {
             constexpr size_t I = decltype(info)::index;
             constexpr bool is_bin =
-                decltype(info)::template has_attr<refl::binary_t>;
+                decltype(info)::template has_attr<iguana::binary_t>;
             if constexpr (refl::meta<U>::names[I].size() <= 65535u) {
               constexpr auto& key = compact_cbor_key<U, I>;
               sink.append_bytes(key.data(), key.size());

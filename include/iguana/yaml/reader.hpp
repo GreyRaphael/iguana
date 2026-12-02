@@ -20,8 +20,8 @@
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
 #include "iguana/core/utf8.hpp"
-#include "iguana/reflect/enum_reflect.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "refl/enum_reflect.hpp"
+#include "refl/meta.hpp"
 #include "iguana/yaml/options.hpp"
 
 namespace iguana::yaml::detail {

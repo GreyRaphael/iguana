@@ -18,6 +18,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: recursive
 
       - name: Verify Build and Tests
         run: |
@@ -106,6 +107,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           mkdir -p "dist/${TAG}/third_party"
           cp -r include/iguana "dist/${TAG}/third_party/"
+          cp -r third_party/refl/include/refl "dist/${TAG}/third_party/"
           cp README.md LICENSE* "dist/${TAG}/" 2>/dev/null || true
           tar -czf "iguana-${TAG}-headers.tar.gz" -C "dist/${TAG}" .
           (cd "dist/${TAG}" && zip -rq "../../iguana-${TAG}-headers.zip" .)

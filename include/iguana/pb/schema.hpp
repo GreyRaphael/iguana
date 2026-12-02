@@ -14,10 +14,10 @@
 #include <variant>
 
 #include "iguana/core/concepts.hpp"
-#include "iguana/core/static_map.hpp"
 #include "iguana/pb/wire.hpp"
-#include "iguana/reflect/attrs.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "refl/attrs.hpp"
+#include "refl/meta.hpp"
+#include "refl/static_map.hpp"
 
 namespace iguana::pb {
 
@@ -29,7 +29,7 @@ struct read_options {
   uint32_t max_depth = 100;
 };
 
-// Schema attributes usable inside iguana::meta_config<T> fields
+// Schema attributes usable inside refl::meta_config<T> fields
 template <uint32_t N>
 struct tag_t : refl::attr_tag {
   static constexpr uint32_t value = N;
@@ -445,9 +445,9 @@ struct pb_meta {
   }
 
   static consteval auto make_int_entries() noexcept {
-    std::array<iguana::detail::int_map_entry<uint32_t>, wire_count> res{};
+    std::array<refl::int_map_entry<uint32_t>, wire_count> res{};
     for (size_t i = 0; i < wire_count; ++i) {
-      res[i] = iguana::detail::int_map_entry<uint32_t>{entries[i].field_number, i};
+      res[i] = refl::int_map_entry<uint32_t>{entries[i].field_number, i};
     }
     return res;
   }
@@ -461,7 +461,7 @@ struct pb_meta {
 
  public:
   static constexpr auto tag_map =
-      iguana::detail::make_static_int_map<int_entries>();
+      refl::make_static_int_map<int_entries>();
 
   [[nodiscard]] static consteval uint32_t field_number_for(
       size_t refl_idx, size_t alt_idx = 0) noexcept {
@@ -483,7 +483,7 @@ struct pb_meta {
 
 }  // namespace iguana::pb
 
-namespace iguana::refl {
+namespace refl {
 template <>
 inline constexpr bool is_reflect_excluded_v<iguana::pb::sint32> = true;
 template <>
@@ -496,7 +496,7 @@ template <>
 inline constexpr bool is_reflect_excluded_v<iguana::pb::sfixed32> = true;
 template <>
 inline constexpr bool is_reflect_excluded_v<iguana::pb::sfixed64> = true;
-}  // namespace iguana::refl
+}  // namespace refl
 
 namespace std {
 template <>

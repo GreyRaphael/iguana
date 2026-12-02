@@ -80,13 +80,13 @@ struct sv_holder {
 }  // namespace json_test
 
 template <>
-struct iguana::meta_config<json_test::account> {
+struct refl::meta_config<json_test::account> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&json_test::account::id_>(iguana::alias<"account_id">,
-                                              iguana::required),
-      iguana::field<&json_test::account::email_>(iguana::alias<"email">,
-                                                 iguana::required),
-      iguana::field<&json_test::account::internal_rev_>(iguana::skip));
+      refl::field<&json_test::account::id_>(refl::alias<"account_id">,
+                                            refl::required),
+      refl::field<&json_test::account::email_>(refl::alias<"email">,
+                                               refl::required),
+      refl::field<&json_test::account::internal_rev_>(refl::skip));
 };
 
 template <>

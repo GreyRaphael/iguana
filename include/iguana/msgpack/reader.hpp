@@ -17,15 +17,16 @@
 
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/cursor.hpp"
+#include "iguana/core/attrs.hpp"
 #include "iguana/core/concepts.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
 #include "iguana/msgpack/options.hpp"
 #include "iguana/msgpack/wire.hpp"
 #include "iguana/msgpack/writer.hpp"
-#include "iguana/reflect/attrs.hpp"
-#include "iguana/reflect/enum_reflect.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "refl/attrs.hpp"
+#include "refl/enum_reflect.hpp"
+#include "refl/meta.hpp"
 
 namespace iguana::msgpack::detail {
 
@@ -373,7 +374,7 @@ template <bool AsBinary, typename T>
       return refl::for_each_field(
           val, [&](auto& field, auto info) -> expected<void, error> {
             constexpr bool is_bin =
-                decltype(info)::template has_attr<refl::binary_t>;
+                decltype(info)::template has_attr<iguana::binary_t>;
             return read_msgpack_value<is_bin>(cur, field, opts, depth + 1);
           });
     }
@@ -428,7 +429,7 @@ template <bool AsBinary, typename T>
                   seen[decltype(info)::index] = true;
                 }
                 constexpr bool is_bin =
-                    decltype(info)::template has_attr<refl::binary_t>;
+                    decltype(info)::template has_attr<iguana::binary_t>;
                 return read_msgpack_value<is_bin>(cur, field, opts, depth + 1);
               });
           if (!dr) return unexpected<error>(std::move(dr).error());

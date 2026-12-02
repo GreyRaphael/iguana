@@ -10,7 +10,7 @@
 
 #include "iguana/core/concepts.hpp"
 #include "iguana/pb/schema.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "refl/meta.hpp"
 
 namespace iguana::pb {
 

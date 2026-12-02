@@ -7,6 +7,8 @@ option(IGUANA_BUILD_EXAMPLES "Build iguana examples" ${IGUANA_IS_TOP_LEVEL})
 option(IGUANA_BUILD_BENCHMARKS "Build iguana benchmarks" OFF)
 option(IGUANA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
+add_subdirectory(third_party/refl)
+
 add_library(iguana INTERFACE)
 add_library(iguana::iguana ALIAS iguana)
 
@@ -14,6 +16,7 @@ target_include_directories(iguana INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
+target_link_libraries(iguana INTERFACE refl::refl)
 target_compile_features(iguana INTERFACE cxx_std_20)
 
 if(MSVC)

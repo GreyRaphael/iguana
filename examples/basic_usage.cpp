@@ -29,19 +29,19 @@ class Account {
   const std::string& secret_token() const { return secret_token_; }
 
  private:
-  friend struct iguana::meta_config<Account>;
+  friend struct refl::meta_config<Account>;
   int64_t id_{};
   std::string username_{};
   std::string secret_token_{"local_only"};
 };
 
 template <>
-struct iguana::meta_config<Account> {
+struct refl::meta_config<Account> {
   static constexpr auto fields = std::make_tuple(
-      iguana::field<&Account::id_>(iguana::alias<"user_id">, iguana::required,
-                                   iguana::pb::tag<1>, iguana::pb::zigzag),
-      iguana::field<&Account::username_>(iguana::required, iguana::pb::tag<2>),
-      iguana::field<&Account::secret_token_>(iguana::skip));
+      refl::field<&Account::id_>(refl::alias<"user_id">, refl::required,
+                                 iguana::pb::tag<1>, iguana::pb::zigzag),
+      refl::field<&Account::username_>(refl::required, iguana::pb::tag<2>),
+      refl::field<&Account::secret_token_>(refl::skip));
 };
 
 int main() {

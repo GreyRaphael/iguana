@@ -20,13 +20,14 @@
 #include "iguana/cbor/writer.hpp"
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/cursor.hpp"
+#include "iguana/core/attrs.hpp"
 #include "iguana/core/concepts.hpp"
 #include "iguana/core/config.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
-#include "iguana/reflect/attrs.hpp"
-#include "iguana/reflect/enum_reflect.hpp"
-#include "iguana/reflect/meta.hpp"
+#include "refl/attrs.hpp"
+#include "refl/enum_reflect.hpp"
+#include "refl/meta.hpp"
 
 namespace iguana::cbor::detail {
 
@@ -799,7 +800,7 @@ template <bool AsBinary, typename T>
         return refl::for_each_field(
             val, [&](auto& field, auto info) -> expected<void, error> {
               constexpr bool is_bin =
-                  decltype(info)::template has_attr<refl::binary_t>;
+                  decltype(info)::template has_attr<iguana::binary_t>;
               return read_cbor_value_impl<is_bin>(cur, field, opts, depth + 1,
                                                   key_storage);
             });
@@ -814,7 +815,7 @@ template <bool AsBinary, typename T>
                   "too few elements in indefinite CBOR array for struct");
             }
             constexpr bool is_bin =
-                decltype(info)::template has_attr<refl::binary_t>;
+                decltype(info)::template has_attr<iguana::binary_t>;
             return read_cbor_value_impl<is_bin>(cur, field, opts, depth + 1,
                                                 key_storage);
           });
@@ -868,7 +869,7 @@ template <bool AsBinary, typename T>
                   seen[decltype(info)::index] = true;
                 }
                 constexpr bool is_bin =
-                    decltype(info)::template has_attr<refl::binary_t>;
+                    decltype(info)::template has_attr<iguana::binary_t>;
                 return read_cbor_value_impl<is_bin>(cur, field, opts, depth + 1,
                                                     key_storage);
               });
