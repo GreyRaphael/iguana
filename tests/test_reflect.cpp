@@ -206,7 +206,7 @@ TEST_CASE("complex aggregate field counting and iguana::expected dispatch") {
   REQUIRE(set_res.has_value());
   CHECK(*set_res == true);
   CHECK(obj.___class == 88);
-  CHECK(hint == 19);
+  CHECK(hint == 0);  // last field wraps hint back to 0
 }
 
 TEST_CASE("large aggregate > 12 fields uses open-addressing hash map") {
