@@ -156,6 +156,8 @@ jobs:
             const size_t expected = iguana::pb_size(src);
             auto written = iguana::to_pb(src, std::span<std::byte>(span_buf));
             assert(written.has_value() && *written == expected);
+            assert(!iguana::to_string(src).empty());
+            assert(iguana::to_string(static_cast<const Payload*>(nullptr)) == "nullptr");
             return 0;
           }
           EOF

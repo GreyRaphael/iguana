@@ -133,5 +133,10 @@ int main() {
     std::cout << "=== Expected Error ===\n"
               << bad.error().describe(bad_json) << '\n';
   }
+
+  // Human-readable debug string (zero external dependencies)
+  std::cout << "=== String ===\n"
+            << iguana::to_string(cfg) << "\n"
+            << iguana::to_string(&acc) << "\n";
   return 0;
 }

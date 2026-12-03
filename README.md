@@ -45,6 +45,7 @@ int main() {
   auto pb_bytes = iguana::to_pb(cfg);
   auto mp_bytes = iguana::to_msgpack(cfg, {.struct_as_array = true});
   auto cbor_bytes = iguana::to_cbor(cfg, {.deterministic = true});
+  auto dbg_str = iguana::to_string(cfg);
 
   auto back = iguana::from_json<Config>(*json_str);
   // 或者使用协议无关泛型接口与 monadic 链式调用：
@@ -65,8 +66,11 @@ int main() {
 | Protobuf | `iguana/pb.hpp` | `iguana::pb` | `test_pb` |
 | MessagePack | `iguana/msgpack.hpp` | `iguana::msgpack` | `test_msgpack` |
 | CBOR (RFC 8949) | `iguana/cbor.hpp` | `iguana::cbor` | `test_cbor` |
+| String | `iguana/string.hpp` | `iguana::string` | `test_string` |
 
 基础与反射测试：`test_core`、`test_reflect`。
+
+各格式及 `iguana/string.hpp` 的详细 C++20+ 类型支持矩阵、边界情况与 `custom_codec` 扩展说明见 [docs/type-support.md](docs/type-support.md)。
 
 ## 构建与测试
 
