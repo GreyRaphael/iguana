@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <type_traits>
 
+#define IGUANA_VERSION_MAJOR 1
+#define IGUANA_VERSION_MINOR 0
+#define IGUANA_VERSION_PATCH 2
+
 #if defined(_MSC_VER)
 #  define IGUANA_COMPILER_MSVC 1
 #  if _MSVC_LANG < 202002L

@@ -31,6 +31,9 @@ enum class test_color { red = 1, green = 2 };
 }  // namespace
 
 TEST_CASE("config byteswap and endian helpers") {
+  static_assert(IGUANA_VERSION_MAJOR >= 1);
+  static_assert(IGUANA_VERSION_MINOR >= 0);
+  static_assert(IGUANA_VERSION_PATCH >= 0);
   static_assert(detail::byteswap(uint16_t{0x1234}) == 0x3412);
   static_assert(detail::byteswap(uint32_t{0x12345678u}) == 0x78563412u);
   static_assert(detail::byteswap(uint64_t{0x0102030405060708ull}) ==

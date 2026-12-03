@@ -1,5 +1,6 @@
 #pragma once
 
+#include "iguana/core/config.hpp"
 #include "iguana/cbor.hpp"
 #include "iguana/json.hpp"
 #include "iguana/json5.hpp"
