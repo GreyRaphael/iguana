@@ -92,8 +92,30 @@ struct expected_storage {
     requires std::default_initializable<T>
       : val_(), has_val_(true) {}
 
-  struct uninit_t {};
-  constexpr explicit expected_storage(uninit_t) noexcept : has_val_(false) {}
+  struct copy_from_t {};
+  struct move_from_t {};
+
+  constexpr expected_storage(copy_from_t, const expected_storage& other)
+      : has_val_(other.has_val_) {
+    if (other.has_val_) {
+      std::construct_at(std::addressof(val_), other.val_);
+    }
+    else {
+      std::construct_at(std::addressof(err_), other.err_);
+    }
+  }
+
+  constexpr expected_storage(move_from_t, expected_storage&& other) noexcept(
+      std::is_nothrow_move_constructible_v<T>&&
+          std::is_nothrow_move_constructible_v<E>)
+      : has_val_(other.has_val_) {
+    if (other.has_val_) {
+      std::construct_at(std::addressof(val_), std::move(other.val_));
+    }
+    else {
+      std::construct_at(std::addressof(err_), std::move(other.err_));
+    }
+  }
 
   template <typename... Args>
   constexpr explicit expected_storage(std::in_place_t, Args&&... args) noexcept(
@@ -121,8 +143,30 @@ struct expected_storage<T, E, false> {
     requires std::default_initializable<T>
       : val_(), has_val_(true) {}
 
-  struct uninit_t {};
-  constexpr explicit expected_storage(uninit_t) noexcept : has_val_(false) {}
+  struct copy_from_t {};
+  struct move_from_t {};
+
+  constexpr expected_storage(copy_from_t, const expected_storage& other)
+      : has_val_(other.has_val_) {
+    if (other.has_val_) {
+      std::construct_at(std::addressof(val_), other.val_);
+    }
+    else {
+      std::construct_at(std::addressof(err_), other.err_);
+    }
+  }
+
+  constexpr expected_storage(move_from_t, expected_storage&& other) noexcept(
+      std::is_nothrow_move_constructible_v<T>&&
+          std::is_nothrow_move_constructible_v<E>)
+      : has_val_(other.has_val_) {
+    if (other.has_val_) {
+      std::construct_at(std::addressof(val_), std::move(other.val_));
+    }
+    else {
+      std::construct_at(std::addressof(err_), std::move(other.err_));
+    }
+  }
 
   template <typename... Args>
   constexpr explicit expected_storage(std::in_place_t, Args&&... args) noexcept(
@@ -158,6 +202,39 @@ struct expected_ops_base : expected_storage<T, E> {
     }
   }
 
+  template <typename NewT, typename OldT, typename... Args>
+  static constexpr void reinit_member(NewT& new_mem, OldT& old_mem,
+                                      Args&&... args) {
+    if constexpr (std::is_nothrow_constructible_v<NewT, Args...>) {
+      std::destroy_at(std::addressof(old_mem));
+      std::construct_at(std::addressof(new_mem), std::forward<Args>(args)...);
+    }
+    else if constexpr (std::is_nothrow_move_constructible_v<NewT>) {
+      NewT tmp(std::forward<Args>(args)...);
+      std::destroy_at(std::addressof(old_mem));
+      std::construct_at(std::addressof(new_mem), std::move(tmp));
+    }
+    else if constexpr (std::is_nothrow_move_constructible_v<OldT>) {
+      OldT backup(std::move(old_mem));
+      std::destroy_at(std::addressof(old_mem));
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+      try {
+        std::construct_at(std::addressof(new_mem), std::forward<Args>(args)...);
+      }
+      catch (...) {
+        std::construct_at(std::addressof(old_mem), std::move(backup));
+        throw;
+      }
+#else
+      std::construct_at(std::addressof(new_mem), std::forward<Args>(args)...);
+#endif
+    }
+    else {
+      std::destroy_at(std::addressof(old_mem));
+      std::construct_at(std::addressof(new_mem), std::forward<Args>(args)...);
+    }
+  }
+
   template <typename U>
   constexpr void assign_from_expected(U&& rhs) {
     if (this->has_val_ && rhs.has_val_) {
@@ -167,13 +244,11 @@ struct expected_ops_base : expected_storage<T, E> {
       this->err_ = std::forward<U>(rhs).err_;
     }
     else if (this->has_val_) {
-      std::destroy_at(std::addressof(this->val_));
-      std::construct_at(std::addressof(this->err_), std::forward<U>(rhs).err_);
+      reinit_member(this->err_, this->val_, std::forward<U>(rhs).err_);
       this->has_val_ = false;
     }
     else {
-      std::destroy_at(std::addressof(this->err_));
-      std::construct_at(std::addressof(this->val_), std::forward<U>(rhs).val_);
+      reinit_member(this->val_, this->err_, std::forward<U>(rhs).val_);
       this->has_val_ = true;
     }
   }
@@ -276,16 +351,7 @@ struct expected_copy_ctor_base<T, E, smf_kind::non_trivial>
   using base::base;
   expected_copy_ctor_base() = default;
   constexpr expected_copy_ctor_base(const expected_copy_ctor_base& other)
-      : base(typename base::uninit_t{}) {
-    if (other.has_val_) {
-      std::construct_at(std::addressof(this->val_), other.val_);
-      this->has_val_ = true;
-    }
-    else {
-      std::construct_at(std::addressof(this->err_), other.err_);
-      this->has_val_ = false;
-    }
-  }
+      : base(typename base::copy_from_t{}, other) {}
   expected_copy_ctor_base(expected_copy_ctor_base&&) = default;
   expected_copy_ctor_base& operator=(const expected_copy_ctor_base&) = default;
   expected_copy_ctor_base& operator=(expected_copy_ctor_base&&) = default;
@@ -317,16 +383,7 @@ struct expected_move_ctor_base<T, E, smf_kind::non_trivial>
   constexpr expected_move_ctor_base(expected_move_ctor_base&& other) noexcept(
       std::is_nothrow_move_constructible_v<T>&&
           std::is_nothrow_move_constructible_v<E>)
-      : base(typename base::uninit_t{}) {
-    if (other.has_val_) {
-      std::construct_at(std::addressof(this->val_), std::move(other.val_));
-      this->has_val_ = true;
-    }
-    else {
-      std::construct_at(std::addressof(this->err_), std::move(other.err_));
-      this->has_val_ = false;
-    }
-  }
+      : base(typename base::move_from_t{}, std::move(other)) {}
   expected_move_ctor_base& operator=(const expected_move_ctor_base&) = default;
   expected_move_ctor_base& operator=(expected_move_ctor_base&&) = default;
 };
@@ -563,8 +620,7 @@ class expected : private detail::expected_move_assign_base<T, E> {
       this->val_ = std::forward<U>(v);
     }
     else {
-      std::destroy_at(std::addressof(this->err_));
-      std::construct_at(std::addressof(this->val_), std::forward<U>(v));
+      this->reinit_member(this->val_, this->err_, std::forward<U>(v));
       this->has_val_ = true;
     }
     return *this;
@@ -575,8 +631,7 @@ class expected : private detail::expected_move_assign_base<T, E> {
              std::assignable_from<E&, const G&>)
   constexpr expected& operator=(const unexpected<G>& e) {
     if (this->has_val_) {
-      std::destroy_at(std::addressof(this->val_));
-      std::construct_at(std::addressof(this->err_), e.error());
+      this->reinit_member(this->err_, this->val_, e.error());
       this->has_val_ = false;
     }
     else {
@@ -589,8 +644,7 @@ class expected : private detail::expected_move_assign_base<T, E> {
     requires(std::constructible_from<E, G> && std::assignable_from<E&, G>)
   constexpr expected& operator=(unexpected<G>&& e) {
     if (this->has_val_) {
-      std::destroy_at(std::addressof(this->val_));
-      std::construct_at(std::addressof(this->err_), std::move(e).error());
+      this->reinit_member(this->err_, this->val_, std::move(e).error());
       this->has_val_ = false;
     }
     else {
@@ -603,9 +657,13 @@ class expected : private detail::expected_move_assign_base<T, E> {
     requires std::constructible_from<T, Args...>
   constexpr T& emplace(Args&&... args) noexcept(
       std::is_nothrow_constructible_v<T, Args...>) {
-    this->destroy_active();
-    std::construct_at(std::addressof(this->val_), std::forward<Args>(args)...);
-    this->has_val_ = true;
+    if (this->has_val_) {
+      this->reinit_member(this->val_, this->val_, std::forward<Args>(args)...);
+    }
+    else {
+      this->reinit_member(this->val_, this->err_, std::forward<Args>(args)...);
+      this->has_val_ = true;
+    }
     return this->val_;
   }
 
@@ -613,10 +671,15 @@ class expected : private detail::expected_move_assign_base<T, E> {
     requires std::constructible_from<T, std::initializer_list<U>&, Args...>
   constexpr T& emplace(std::initializer_list<U> il, Args&&... args) noexcept(
       std::is_nothrow_constructible_v<T, std::initializer_list<U>&, Args...>) {
-    this->destroy_active();
-    std::construct_at(std::addressof(this->val_), il,
-                      std::forward<Args>(args)...);
-    this->has_val_ = true;
+    if (this->has_val_) {
+      this->reinit_member(this->val_, this->val_, il,
+                          std::forward<Args>(args)...);
+    }
+    else {
+      this->reinit_member(this->val_, this->err_, il,
+                          std::forward<Args>(args)...);
+      this->has_val_ = true;
+    }
     return this->val_;
   }
 

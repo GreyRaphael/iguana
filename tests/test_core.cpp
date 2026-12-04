@@ -8,6 +8,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+#include <stdexcept>
+#endif
 
 #include "iguana/core/charconv.hpp"
 #include "iguana/core/concepts.hpp"
@@ -292,3 +295,171 @@ TEST_CASE("static_int_map dense and sparse") {
   static_assert(sparse_map.find(500000) == 3);
   static_assert(!sparse_map.find(42).has_value());
 }
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+namespace {
+
+struct throwing_val {
+  inline static int live_count = 0;
+  int v{0};
+  bool throw_copy{false};
+
+  explicit throwing_val(int x, bool fail_copy = false)
+      : v(x), throw_copy(fail_copy) {
+    if (x < 0) {
+      throw std::runtime_error("construct failed");
+    }
+    ++live_count;
+  }
+
+  throwing_val(const throwing_val& o) : v(o.v), throw_copy(o.throw_copy) {
+    if (throw_copy) {
+      throw std::runtime_error("copy failed");
+    }
+    ++live_count;
+  }
+
+  throwing_val(throwing_val&& o) noexcept : v(o.v), throw_copy(o.throw_copy) {
+    o.v = 0;
+    ++live_count;
+  }
+
+  throwing_val& operator=(const throwing_val& o) {
+    if (o.throw_copy) {
+      throw std::runtime_error("copy assign failed");
+    }
+    v = o.v;
+    throw_copy = o.throw_copy;
+    return *this;
+  }
+
+  throwing_val& operator=(throwing_val&& o) noexcept {
+    v = o.v;
+    throw_copy = o.throw_copy;
+    o.v = 0;
+    return *this;
+  }
+
+  ~throwing_val() { --live_count; }
+};
+
+struct throwing_slow_val {
+  inline static int live_count = 0;
+  int v{0};
+  bool throw_copy{false};
+
+  explicit throwing_slow_val(int x, bool fail_copy = false)
+      : v(x), throw_copy(fail_copy) {
+    if (x < 0) {
+      throw std::runtime_error("slow construct failed");
+    }
+    ++live_count;
+  }
+
+  throwing_slow_val(const throwing_slow_val& o)
+      : v(o.v), throw_copy(o.throw_copy) {
+    if (throw_copy) {
+      throw std::runtime_error("slow copy failed");
+    }
+    ++live_count;
+  }
+
+  throwing_slow_val(throwing_slow_val&& o)
+      : v(o.v), throw_copy(o.throw_copy) {
+    if (throw_copy) {
+      throw std::runtime_error("slow move failed");
+    }
+    o.v = 0;
+    ++live_count;
+  }
+
+  throwing_slow_val& operator=(const throwing_slow_val&) = default;
+  throwing_slow_val& operator=(throwing_slow_val&&) = default;
+  ~throwing_slow_val() { --live_count; }
+};
+
+}  // namespace
+
+TEST_CASE("expected exception safety on copy, assign, and emplace") {
+  throwing_val::live_count = 0;
+  {
+    expected<throwing_val, std::string> src(std::in_place, 42, true);
+    CHECK(throwing_val::live_count == 1);
+    bool threw = false;
+    try {
+      auto copy = src;
+      (void)copy;
+    }
+    catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK(throwing_val::live_count == 1);
+
+    expected<throwing_val, std::string> err_dst(unexpect, "orig_err");
+    threw = false;
+    try {
+      err_dst = src;
+    }
+    catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK(!err_dst.has_value());
+    CHECK(err_dst.error() == "orig_err");
+    CHECK(throwing_val::live_count == 1);
+
+    threw = false;
+    try {
+      err_dst.emplace(-1);
+    }
+    catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK(!err_dst.has_value());
+    CHECK(err_dst.error() == "orig_err");
+
+    threw = false;
+    try {
+      src.emplace(-2);
+    }
+    catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK(src.has_value());
+    CHECK(src->v == 42);
+    CHECK(throwing_val::live_count == 1);
+  }
+  CHECK(throwing_val::live_count == 0);
+
+  throwing_slow_val::live_count = 0;
+  {
+    expected<throwing_slow_val, std::string> src(std::in_place, 7, true);
+    expected<throwing_slow_val, std::string> err_dst(unexpect, "backup_err");
+    bool threw = false;
+    try {
+      err_dst = src;
+    }
+    catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK(!err_dst.has_value());
+    CHECK(err_dst.error() == "backup_err");
+
+    threw = false;
+    try {
+      err_dst.emplace(-3);
+    }
+    catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK(!err_dst.has_value());
+    CHECK(err_dst.error() == "backup_err");
+  }
+  CHECK(throwing_slow_val::live_count == 0);
+}
+#endif
