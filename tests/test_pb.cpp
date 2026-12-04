@@ -615,3 +615,33 @@ TEST_CASE("pb std::byte containers encode as raw proto bytes") {
   REQUIRE(!bad_res.has_value());
   CHECK(bad_res.error().code == errc::type_mismatch);
 }
+
+TEST_CASE("pb repeated many small packed chunks decode cleanly") {
+  struct multi_packed {
+    std::vector<int32_t> vars;
+    std::vector<iguana::pb::fixed32> f32s;
+  };
+  std::string wire;
+  wire.reserve(2000 * 9);
+  for (uint32_t i = 0; i < 2000; ++i) {
+    // Field 1 (varint packed): tag 0x0A, len=1, val=(i % 100)
+    wire.push_back(static_cast<char>(0x0A));
+    wire.push_back(static_cast<char>(0x01));
+    wire.push_back(static_cast<char>(i % 100u));
+    // Field 2 (fixed32 packed): tag 0x12, len=4, little-endian i
+    wire.push_back(static_cast<char>(0x12));
+    wire.push_back(static_cast<char>(0x04));
+    wire.push_back(static_cast<char>(i & 0xFFu));
+    wire.push_back(static_cast<char>((i >> 8) & 0xFFu));
+    wire.push_back(static_cast<char>((i >> 16) & 0xFFu));
+    wire.push_back(static_cast<char>((i >> 24) & 0xFFu));
+  }
+  auto res = from_pb<multi_packed>(wire);
+  REQUIRE(res.has_value());
+  REQUIRE(res->vars.size() == 2000u);
+  REQUIRE(res->f32s.size() == 2000u);
+  for (uint32_t i = 0; i < 2000; ++i) {
+    CHECK(res->vars[i] == static_cast<int32_t>(i % 100u));
+    CHECK(res->f32s[i].value == i);
+  }
+}

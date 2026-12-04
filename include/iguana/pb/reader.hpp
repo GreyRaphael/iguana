@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -26,6 +27,17 @@
 #include "refl/meta.hpp"
 
 namespace iguana::pb::detail {
+
+template <typename Container>
+inline void grow_reserve_for(Container& c, size_t add) {
+  const size_t needed = c.size() + add;
+  if (needed > c.capacity()) {
+    const size_t cap = c.capacity();
+    const size_t doubled =
+        cap <= (std::numeric_limits<size_t>::max() / 2u) ? cap * 2u : needed;
+    c.reserve(doubled > needed ? doubled : needed);
+  }
+}
 
 template <typename ElemT, encoding_mode Mode>
 [[nodiscard]] consteval size_t fixed_read_elem_wire_size() noexcept {
@@ -331,7 +343,7 @@ template <encoding_mode Mode, typename T>
           }
           else {
             if constexpr (requires { val.reserve(size_t{}); }) {
-              val.reserve(val.size() + count);
+              grow_reserve_for(val, count);
             }
             while (sub_p < sub_end) {
               elem_t elem{};
@@ -353,7 +365,7 @@ template <encoding_mode Mode, typename T>
               count += static_cast<size_t>(
                   std::to_integer<uint8_t>(sub_p[i]) < 0x80u);
             }
-            val.reserve(val.size() + count);
+            grow_reserve_for(val, count);
           }
           while (sub_p < sub_end) {
             elem_t elem{};
