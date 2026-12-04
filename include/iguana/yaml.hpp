@@ -25,10 +25,16 @@ struct codec_traits<yaml::format> {
   template <typename T>
   [[nodiscard]] static expected<void, error> write(
       const T& value, std::string& out, const write_options& opts = {}) {
+    const size_t orig_size = out.size();
     string_sink sink(out);
     auto res = yaml::detail::write_yaml_inline_or_block(sink, value, opts, 0,
                                                         true, false);
-    sink.flush();
+    if (res) {
+      sink.flush();
+    }
+    else {
+      out.resize(orig_size);
+    }
     return res;
   }
 

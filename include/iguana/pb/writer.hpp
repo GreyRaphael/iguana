@@ -781,6 +781,7 @@ template <typename T, typename Buffer>
     write_pb_message(value, sizes, size_idx, writer);
     codec::byte_sink<Buffer> sink(out);
     sink.append_bytes(tmp.data(), total);
+    sink.flush();
   }
   return {};
 }

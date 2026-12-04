@@ -18,7 +18,7 @@ class string_sink {
   string_sink(const string_sink&) = delete;
   string_sink& operator=(const string_sink&) = delete;
 
-  ~string_sink() { flush(); }
+  ~string_sink() noexcept = default;
 
   void reserve(size_t cap) { out_.reserve(cap); }
 
@@ -99,7 +99,7 @@ class byte_sink {
   byte_sink(const byte_sink&) = delete;
   byte_sink& operator=(const byte_sink&) = delete;
 
-  ~byte_sink() { flush(); }
+  ~byte_sink() noexcept = default;
 
   void reserve(size_t cap) { out_.reserve(cap); }
 

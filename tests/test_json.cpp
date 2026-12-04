@@ -374,3 +374,17 @@ TEST_CASE("json variant and strict RFC 8259 errors with offsets") {
   CHECK(trail.error().code == errc::trailing_characters);
   CHECK(trail.error().offset == 21);
 }
+
+TEST_CASE("json write failure rolls back partial output buffer") {
+  struct partial_bad {
+    std::string long_text;
+    double val;
+  };
+  partial_bad item{std::string(700, 'x'),
+                   std::numeric_limits<double>::quiet_NaN()};
+  std::string out = "prefix:";
+  auto res = to_json(item, out);
+  CHECK(!res.has_value());
+  CHECK(res.error().code == errc::invalid_number);
+  CHECK(out == "prefix:");
+}

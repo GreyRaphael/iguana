@@ -26,9 +26,15 @@ struct codec_traits<json::format> {
   template <typename T>
   [[nodiscard]] static expected<void, error> write(
       const T& value, std::string& out, const write_options& opts = {}) {
+    const size_t orig_size = out.size();
     string_sink sink(out);
     auto res = json::detail::write_json_value(sink, value, opts, 0);
-    sink.flush();
+    if (res) {
+      sink.flush();
+    }
+    else {
+      out.resize(orig_size);
+    }
     return res;
   }
 

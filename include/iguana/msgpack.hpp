@@ -27,9 +27,15 @@ struct codec_traits<msgpack::format> {
   template <typename T>
   [[nodiscard]] static expected<void, error> write(
       const T& value, std::string& out, const write_options& opts = {}) {
+    const size_t orig_size = out.size();
     byte_sink<std::string> sink(out);
     auto res = msgpack::detail::write_msgpack_value(sink, value, opts);
-    sink.flush();
+    if (res) {
+      sink.flush();
+    }
+    else {
+      out.resize(orig_size);
+    }
     return res;
   }
 
