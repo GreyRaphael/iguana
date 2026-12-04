@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -207,6 +208,64 @@ template <encoding_mode Mode, typename T>
       val.assign(sv);
     }
     return {};
+  }
+  else if constexpr (pb_bytes_type<U>) {
+    if (wt != wire_type::length_delimited) [[unlikely]] {
+      return cur.make_err(errc::wire_type_mismatch,
+                          "expected length_delimited wire type for bytes");
+    }
+    const std::byte* p = cur.cur();
+    const std::byte* err_pos = p;
+    size_t len = 0;
+    errc err{};
+    if (!try_decode_length(p, cur.end(), len, err, err_pos)) [[unlikely]] {
+      cur.restore(p);
+      return make_error(err, static_cast<size_t>(err_pos - cur.begin()),
+                        "invalid protobuf bytes length");
+    }
+    cur.restore(p + len);
+    if constexpr (span_type<U>) {
+      if constexpr (std::same_as<typename U::element_type, const std::byte>) {
+        if constexpr (U::extent != std::dynamic_extent) {
+          if (len != U::extent) {
+            return make_error(errc::type_mismatch,
+                              static_cast<size_t>(p - cur.begin()),
+                              "protobuf bytes length mismatch for fixed span");
+          }
+          val = U(p, U::extent);
+        }
+        else {
+          val = U(p, len);
+        }
+        return {};
+      }
+      else {
+        if (val.size() != len) {
+          return make_error(errc::type_mismatch,
+                            static_cast<size_t>(p - cur.begin()),
+                            "protobuf bytes length mismatch for span");
+        }
+        if (len > 0) {
+          std::memcpy(val.data(), p, len);
+        }
+        return {};
+      }
+    }
+    else if constexpr (is_byte_array<U>::value) {
+      if (val.size() != len) {
+        return make_error(errc::type_mismatch,
+                          static_cast<size_t>(p - cur.begin()),
+                          "protobuf bytes length mismatch for std::array");
+      }
+      if (len > 0) {
+        std::memcpy(val.data(), p, len);
+      }
+      return {};
+    }
+    else {
+      val.assign(p, p + len);
+      return {};
+    }
   }
   else if constexpr (optional_type<U>) {
     if (!val.has_value()) {

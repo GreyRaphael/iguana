@@ -78,6 +78,9 @@ template <typename T, encoding_mode Mode>
       return sizeof(U) <= 4 ? "uint32" : "uint64";
     }
   }
+  else if constexpr (pb_bytes_type<U>) {
+    return "bytes";
+  }
   else if constexpr (enum_type<U>) {
     return std::string(short_type_name(refl::type_name<U>()));
   }
@@ -140,6 +143,9 @@ inline void append_proto_field(std::string& out) {
       if constexpr (optional_type<FT>) {
         out.append("optional ");
         out.append(proto_scalar_type<typename FT::value_type, mode>());
+      }
+      else if constexpr (pb_bytes_type<FT>) {
+        out.append("bytes");
       }
       else if constexpr (sequence_container<FT>) {
         out.append("repeated ");

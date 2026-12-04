@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -126,6 +127,23 @@ inline constexpr bool is_pb_wrapper_v =
     is_zigzag_wrapper_v<T> || is_fixed_wrapper_v<T>;
 
 template <typename T>
+struct is_byte_array : std::false_type {};
+
+template <size_t N>
+struct is_byte_array<std::array<std::byte, N>> : std::true_type {};
+
+template <typename T>
+concept pb_bytes_type =
+    (sequence_container<T> &&
+     std::ranges::contiguous_range<std::remove_cvref_t<T>> &&
+     std::same_as<typename std::remove_cvref_t<T>::value_type, std::byte>) ||
+    (span_type<T> &&
+     std::same_as<
+         std::remove_cv_t<typename std::remove_cvref_t<T>::value_type>,
+         std::byte>) ||
+    is_byte_array<std::remove_cvref_t<T>>::value;
+
+template <typename T>
 struct pb_leaf_type {
   using type = std::remove_cvref_t<T>;
 };
@@ -209,7 +227,8 @@ template <typename ScalarT, encoding_mode Mode>
   else if constexpr (integral_type<U> || bool_type<U> || enum_type<U>) {
     return wire_type::varint;
   }
-  else if constexpr (string_like<U> || Mode == encoding_mode::bytes ||
+  else if constexpr (string_like<U> || pb_bytes_type<U> ||
+                     Mode == encoding_mode::bytes ||
                      refl::reflectable<U> || sequence_container<U> ||
                      std_array_type<U> || map_container<U>) {
     return wire_type::length_delimited;
@@ -228,7 +247,8 @@ template <typename ScalarT, encoding_mode Mode>
 template <typename T>
 [[nodiscard]] constexpr bool is_packed_eligible() noexcept {
   using U = std::remove_cvref_t<T>;
-  return arithmetic_type<U> || bool_type<U> || enum_type<U> ||
+  return arithmetic_type<U> || bool_type<U> ||
+         (enum_type<U> && !std::same_as<U, std::byte>) ||
          is_pb_wrapper_v<U>;
 }
 

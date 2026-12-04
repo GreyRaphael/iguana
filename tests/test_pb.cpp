@@ -2,6 +2,7 @@
 #include "doctest.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -95,6 +96,10 @@ struct sv_msg {
   std::string_view text;
 };
 
+struct fixed_span_msg {
+  std::span<const std::byte, 4> fixed_sp;
+};
+
 }  // namespace pb_test
 
 template <>
@@ -119,6 +124,12 @@ struct refl::meta_config<pb_test::sparse_tags> {
       refl::field<&pb_test::sparse_tags::a>(iguana::pb::tag<1>),
       refl::field<&pb_test::sparse_tags::b>(iguana::pb::tag<500>),
       refl::field<&pb_test::sparse_tags::c>(iguana::pb::tag<100000>));
+};
+
+template <>
+struct refl::meta_config<pb_test::fixed_span_msg> {
+  static constexpr auto fields = std::make_tuple(
+      refl::field<&pb_test::fixed_span_msg::fixed_sp>(iguana::pb::tag<1>));
 };
 
 namespace {
@@ -539,4 +550,68 @@ TEST_CASE("pb vector<bool> roundtrip preserves packed bits") {
   auto back = from_pb<bool_bundle>(*wire);
   REQUIRE(back.has_value());
   CHECK(*back == src);
+}
+
+TEST_CASE("pb std::byte containers encode as raw proto bytes") {
+  struct raw_bytes_msg {
+    std::vector<std::byte> payload;
+    bool operator==(const raw_bytes_msg&) const = default;
+  };
+  raw_bytes_msg src{{std::byte{0x00}, std::byte{0x7F}, std::byte{0x80},
+                     std::byte{0xFF}}};
+  auto wire = to_pb(src);
+  REQUIRE(wire.has_value());
+  // Tag 1 (0x0A), length 4 (0x04), followed by 4 raw bytes (no varint expansion)
+  REQUIRE(wire->size() == 6u);
+  CHECK(static_cast<uint8_t>((*wire)[0]) == 0x0Au);
+  CHECK(static_cast<uint8_t>((*wire)[1]) == 0x04u);
+  CHECK(static_cast<uint8_t>((*wire)[4]) == 0x80u);
+  CHECK(static_cast<uint8_t>((*wire)[5]) == 0xFFu);
+
+  auto back = from_pb<raw_bytes_msg>(*wire);
+  REQUIRE(back.has_value());
+  CHECK(*back == src);
+
+  // to_proto emits "bytes", not "repeated byte"
+  const std::string schema = iguana::pb::to_proto<raw_bytes_msg>("RawBytesMsg");
+  CHECK(schema.find("  bytes payload = 1;") != std::string::npos);
+
+  // std::array<std::byte, 4>, dynamic span, and fixed-extent span
+  struct multi_bytes_msg {
+    std::array<std::byte, 4> arr;
+    std::span<const std::byte> dyn_sp;
+  };
+  std::array<std::byte, 3> sp_src{std::byte{0x11}, std::byte{0x22},
+                                  std::byte{0x33}};
+  multi_bytes_msg mb{
+      {std::byte{0x01}, std::byte{0x02}, std::byte{0x83}, std::byte{0xFE}},
+      sp_src};
+  auto mb_wire = to_pb(mb);
+  REQUIRE(mb_wire.has_value());
+  auto mb_back = from_pb<multi_bytes_msg>(*mb_wire);
+  REQUIRE(mb_back.has_value());
+  CHECK(mb_back->arr == mb.arr);
+  REQUIRE(mb_back->dyn_sp.size() == 3u);
+  CHECK(mb_back->dyn_sp[0] == std::byte{0x11});
+  CHECK(mb_back->dyn_sp[2] == std::byte{0x33});
+
+  std::array<std::byte, 4> init_buf{};
+  pb_test::fixed_span_msg fs_src{std::span<const std::byte, 4>(mb.arr)};
+  auto fs_wire = to_pb(fs_src);
+  REQUIRE(fs_wire.has_value());
+  pb_test::fixed_span_msg fs_dst{std::span<const std::byte, 4>(init_buf)};
+  REQUIRE(from_pb(fs_dst, *fs_wire).has_value());
+  CHECK(fs_dst.fixed_sp[0] == std::byte{0x01});
+  CHECK(fs_dst.fixed_sp[3] == std::byte{0xFE});
+
+  // Length mismatch for fixed-extent span returns type_mismatch
+  struct dyn_span_msg {
+    std::span<const std::byte> sp;
+  };
+  auto short_wire = to_pb(dyn_span_msg{sp_src});
+  REQUIRE(short_wire.has_value());
+  pb_test::fixed_span_msg fs_bad{std::span<const std::byte, 4>(init_buf)};
+  auto bad_res = from_pb(fs_bad, *short_wire);
+  REQUIRE(!bad_res.has_value());
+  CHECK(bad_res.error().code == errc::type_mismatch);
 }

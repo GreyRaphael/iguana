@@ -304,6 +304,15 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
     }
     return tag_sz + varint_size(sv.size()) + sv.size();
   }
+  else if constexpr (pb_bytes_type<U>) {
+    const size_t len = std::size(val);
+    if constexpr (OmitDefault) {
+      if (len == 0) {
+        return 0;
+      }
+    }
+    return tag_sz + varint_size(len) + len;
+  }
   else if constexpr (optional_type<U> || smart_ptr_type<U>) {
     if (!val) {
       return 0;
@@ -417,6 +426,20 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
         field_no, wire_type::length_delimited, writer);
     writer.write_varint(sv.size());
     writer.append_bytes(sv);
+  }
+  else if constexpr (pb_bytes_type<U>) {
+    const size_t len = std::size(val);
+    if constexpr (OmitDefault) {
+      if (len == 0) {
+        return;
+      }
+    }
+    write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
+        field_no, wire_type::length_delimited, writer);
+    writer.write_varint(len);
+    if (len > 0) {
+      writer.append_bytes(std::data(val), len);
+    }
   }
   else if constexpr (optional_type<U> || smart_ptr_type<U>) {
     if (!val) {
