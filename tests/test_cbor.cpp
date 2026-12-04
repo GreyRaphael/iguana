@@ -20,6 +20,9 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+#include <stdexcept>
+#endif
 
 #include "iguana/cbor.hpp"
 
@@ -94,7 +97,29 @@ struct custom_point {
   bool operator==(const custom_point&) const = default;
 };
 
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+struct valueless_box {
+  int32_t x{0};
+  valueless_box() = default;
+  explicit valueless_box(int32_t v) : x(v) {
+    if (v < 0) throw std::runtime_error("boom");
+  }
+  valueless_box(const valueless_box&) = default;
+  valueless_box(valueless_box&& o) noexcept(false) : x(o.x) {}
+  valueless_box& operator=(const valueless_box&) = default;
+  valueless_box& operator=(valueless_box&&) noexcept(false) = default;
+};
+#endif
+
 }  // namespace cbor_test
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+template <>
+struct refl::meta_config<cbor_test::valueless_box> {
+  static constexpr auto fields =
+      std::make_tuple(refl::field<&cbor_test::valueless_box::x>());
+};
+#endif
 
 template <>
 struct refl::meta_config<cbor_test::binary_packet> {
@@ -577,4 +602,24 @@ TEST_CASE("cbor vector<bool> roundtrip") {
   auto back = iguana::from_cbor<std::vector<bool>>(*wire);
   REQUIRE(back.has_value());
   CHECK(*back == src);
+}
+
+TEST_CASE("cbor variant fatal error preservation and valueless handling") {
+  std::variant<int, std::string> v;
+  auto res = iguana::from_cbor(v, bytes({0x1C}));
+  REQUIRE(!res.has_value());
+  CHECK(res.error().code == iguana::errc::invalid_cbor_header);
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+  std::variant<int32_t, cbor_test::valueless_box> valueless(1);
+  try {
+    valueless.emplace<1>(-1);
+  }
+  catch (const std::runtime_error&) {
+  }
+  REQUIRE(valueless.valueless_by_exception());
+  auto wres = iguana::to_cbor(valueless);
+  REQUIRE(!wres.has_value());
+  CHECK(wres.error().code == iguana::errc::invalid_argument);
+#endif
 }

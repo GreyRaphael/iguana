@@ -11,6 +11,9 @@
 #include <tuple>
 #include <variant>
 #include <vector>
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+#include <stdexcept>
+#endif
 
 #include "iguana/yaml.hpp"
 
@@ -69,7 +72,29 @@ class auth_policy {
   int internal_ver_{5};
 };
 
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+struct valueless_box {
+  int x{0};
+  valueless_box() = default;
+  explicit valueless_box(int v) : x(v) {
+    if (v < 0) throw std::runtime_error("boom");
+  }
+  valueless_box(const valueless_box&) = default;
+  valueless_box(valueless_box&& o) noexcept(false) : x(o.x) {}
+  valueless_box& operator=(const valueless_box&) = default;
+  valueless_box& operator=(valueless_box&&) noexcept(false) = default;
+};
+#endif
+
 }  // namespace yaml_test
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+template <>
+struct refl::meta_config<yaml_test::valueless_box> {
+  static constexpr auto fields =
+      std::make_tuple(refl::field<&yaml_test::valueless_box::x>());
+};
+#endif
 
 template <>
 struct refl::meta_config<yaml_test::auth_policy> {
@@ -239,3 +264,32 @@ TEST_CASE("yaml vector<bool> roundtrip") {
   REQUIRE(back.has_value());
   CHECK(*back == src);
 }
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+TEST_CASE("yaml valueless variant returns invalid_argument cleanly") {
+  std::variant<int, yaml_test::valueless_box> valueless(1);
+  try {
+    valueless.emplace<1>(-1);
+  }
+  catch (const std::runtime_error&) {
+  }
+  REQUIRE(valueless.valueless_by_exception());
+
+  auto r_root = to_yaml(valueless);
+  REQUIRE(!r_root.has_value());
+  CHECK(r_root.error().code == errc::invalid_argument);
+
+  struct holder {
+    std::variant<int, yaml_test::valueless_box> v;
+  };
+  holder h{valueless};
+  auto r_field = to_yaml(h);
+  REQUIRE(!r_field.has_value());
+  CHECK(r_field.error().code == errc::invalid_argument);
+
+  std::vector<std::variant<int, yaml_test::valueless_box>> seq{valueless};
+  auto r_seq = to_yaml(seq);
+  REQUIRE(!r_seq.has_value());
+  CHECK(r_seq.error().code == errc::invalid_argument);
+}
+#endif

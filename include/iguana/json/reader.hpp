@@ -1293,9 +1293,15 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
     const char* saved = cur.save();
     constexpr size_t N = std::variant_size_v<U>;
     bool matched = false;
+    error fatal_err{};
+    auto is_fatal = [](errc c) noexcept {
+      return c == errc::max_depth_exceeded || c == errc::invalid_comment ||
+             c == errc::unescaped_control_char ||
+             c == errc::invalid_unicode_escape;
+    };
     [&]<size_t... Is>(std::index_sequence<Is...>) {
       auto try_alt = [&](auto idx_c) -> bool {
-        if (matched) {
+        if (matched || fatal_err.code != errc::ok) {
           return true;
         }
         constexpr size_t I = decltype(idx_c)::value;
@@ -1311,11 +1317,15 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
         }
         else {
           alt_t candidate{};
-          if (read_json_value_impl<IsJson5, Format>(cur, candidate, opts, depth,
-                                                    key_scratch)
-                  .has_value()) {
+          auto r = read_json_value_impl<IsJson5, Format>(cur, candidate, opts,
+                                                         depth, key_scratch);
+          if (r.has_value()) {
             val.template emplace<I>(std::move(candidate));
             matched = true;
+            return true;
+          }
+          if (is_fatal(r.error().code)) {
+            fatal_err = std::move(r).error();
             return true;
           }
           return false;
@@ -1324,6 +1334,9 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
       (try_alt(std::integral_constant<size_t, Is>{}) || ...);
     }(std::make_index_sequence<N>{});
 
+    if (fatal_err.code != errc::ok) {
+      return unexpected<error>(std::move(fatal_err));
+    }
     if (!matched) {
       cur.restore(saved);
       return cur.make_err(errc::type_mismatch,

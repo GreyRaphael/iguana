@@ -185,6 +185,10 @@ template <bool AsBinary, typename T, typename Buffer>
     return write_cbor_value<AsBinary>(sink, *val, opts);
   }
   else if constexpr (variant_type<U>) {
+    if (val.valueless_by_exception()) [[unlikely]] {
+      return make_error(errc::invalid_argument, 0,
+                        "cannot serialize valueless std::variant");
+    }
     return std::visit(
         [&](const auto& alt) -> expected<void, error> {
           if constexpr (std::same_as<std::remove_cvref_t<decltype(alt)>,

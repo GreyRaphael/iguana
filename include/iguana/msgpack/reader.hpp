@@ -231,15 +231,32 @@ template <bool AsBinary, typename T>
     const size_t off = cur.offset();
     constexpr size_t N = std::variant_size_v<U>;
     bool matched = false;
+    error fatal_err{};
+    auto is_fatal = [](errc c) noexcept {
+      return c == errc::max_depth_exceeded || c == errc::truncated_data ||
+             c == errc::invalid_msgpack_type;
+    };
     [&]<size_t... Is>(std::index_sequence<Is...>) {
       auto try_alt = [&](auto idx_c) -> bool {
-        if (matched) return true;
+        if (matched || fatal_err.code != errc::ok) return true;
         constexpr size_t I = decltype(idx_c)::value;
         using alt_t = std::variant_alternative_t<I, U>;
         cur.restore(saved);
         if constexpr (std::same_as<alt_t, std::monostate>) {
           auto p = cur.peek_u8();
-          if (p && *p == 0xC0u) {
+          if (!p) {
+            if (is_fatal(p.error().code)) {
+              fatal_err = std::move(p).error();
+              return true;
+            }
+            return false;
+          }
+          if (*p == 0xC1u) {
+            fatal_err = error{errc::invalid_msgpack_type, cur.offset(),
+                              "unused MessagePack format byte 0xC1"};
+            return true;
+          }
+          if (*p == 0xC0u) {
             (void)cur.read_u8();
             val.template emplace<I>();
             matched = true;
@@ -249,10 +266,14 @@ template <bool AsBinary, typename T>
         }
         else {
           alt_t cand{};
-          if (read_msgpack_value<AsBinary>(cur, cand, opts, depth)
-                  .has_value()) {
+          auto r = read_msgpack_value<AsBinary>(cur, cand, opts, depth);
+          if (r.has_value()) {
             val.template emplace<I>(std::move(cand));
             matched = true;
+            return true;
+          }
+          if (is_fatal(r.error().code)) {
+            fatal_err = std::move(r).error();
             return true;
           }
           return false;
@@ -261,6 +282,9 @@ template <bool AsBinary, typename T>
       (try_alt(std::integral_constant<size_t, Is>{}) || ...);
     }(std::make_index_sequence<N>{});
 
+    if (fatal_err.code != errc::ok) {
+      return unexpected<error>(std::move(fatal_err));
+    }
     if (!matched) {
       cur.restore(saved);
       return make_error(errc::type_mismatch, off,

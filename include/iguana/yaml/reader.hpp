@@ -557,6 +557,11 @@ inline void skip_flow_ws(codec::text_cursor& cur) noexcept {
   return {};
 }
 
+[[nodiscard]] constexpr bool is_fatal_yaml_variant_err(errc c) noexcept {
+  return c == errc::max_depth_exceeded || c == errc::invalid_indentation ||
+         c == errc::unterminated_quote;
+}
+
 template <typename T>
 [[nodiscard]] expected<void, error> read_yaml_flow_value(
     codec::text_cursor& cur, T& val, const read_options& opts, uint32_t depth);
@@ -693,14 +698,19 @@ template <typename T>
     const char* saved = cur.save();
     constexpr size_t N = std::variant_size_v<U>;
     bool matched = false;
+    error fatal_err{};
     [&]<size_t... Is>(std::index_sequence<Is...>) {
       auto try_alt = [&](auto idx_c) -> bool {
-        if (matched) return true;
+        if (matched || fatal_err.code != errc::ok) return true;
         constexpr size_t I = decltype(idx_c)::value;
         using alt_t = std::variant_alternative_t<I, U>;
         cur.restore(saved);
         if constexpr (std::same_as<alt_t, std::monostate>) {
           auto tok = read_scalar_token(cur, true, false);
+          if (!tok && is_fatal_yaml_variant_err(tok.error().code)) {
+            fatal_err = std::move(tok).error();
+            return true;
+          }
           if (tok && is_yaml_null(tok->str(), tok->quoted)) {
             val.template emplace<I>();
             matched = true;
@@ -710,9 +720,14 @@ template <typename T>
         }
         else {
           alt_t cand{};
-          if (read_yaml_flow_value(cur, cand, opts, depth).has_value()) {
+          auto r = read_yaml_flow_value(cur, cand, opts, depth);
+          if (r.has_value()) {
             val.template emplace<I>(std::move(cand));
             matched = true;
+            return true;
+          }
+          if (is_fatal_yaml_variant_err(r.error().code)) {
+            fatal_err = std::move(r).error();
             return true;
           }
           return false;
@@ -720,6 +735,9 @@ template <typename T>
       };
       (try_alt(std::integral_constant<size_t, Is>{}) || ...);
     }(std::make_index_sequence<N>{});
+    if (fatal_err.code != errc::ok) {
+      return unexpected<error>(std::move(fatal_err));
+    }
     if (!matched) {
       cur.restore(saved);
       return make_error(errc::type_mismatch, start_off,
@@ -1063,14 +1081,19 @@ template <typename T>
     yaml_state saved = st;
     constexpr size_t N = std::variant_size_v<U>;
     bool matched = false;
+    error fatal_err{};
     [&]<size_t... Is>(std::index_sequence<Is...>) {
       auto try_alt = [&](auto idx_c) -> bool {
-        if (matched) return true;
+        if (matched || fatal_err.code != errc::ok) return true;
         constexpr size_t I = decltype(idx_c)::value;
         using alt_t = std::variant_alternative_t<I, U>;
         st = saved;
         if constexpr (std::same_as<alt_t, std::monostate>) {
           auto tok = read_scalar_token(st.cur, false, true);
+          if (!tok && is_fatal_yaml_variant_err(tok.error().code)) {
+            fatal_err = std::move(tok).error();
+            return true;
+          }
           if (tok && is_yaml_null(tok->str(), tok->quoted) &&
               finish_inline_and_advance(st).has_value()) {
             val.template emplace<I>();
@@ -1081,9 +1104,14 @@ template <typename T>
         }
         else {
           alt_t cand{};
-          if (read_yaml_inline_value(st, cand, opts, depth).has_value()) {
+          auto r = read_yaml_inline_value(st, cand, opts, depth);
+          if (r.has_value()) {
             val.template emplace<I>(std::move(cand));
             matched = true;
+            return true;
+          }
+          if (is_fatal_yaml_variant_err(r.error().code)) {
+            fatal_err = std::move(r).error();
             return true;
           }
           return false;
@@ -1091,6 +1119,9 @@ template <typename T>
       };
       (try_alt(std::integral_constant<size_t, Is>{}) || ...);
     }(std::make_index_sequence<N>{});
+    if (fatal_err.code != errc::ok) {
+      return unexpected<error>(std::move(fatal_err));
+    }
     if (!matched) {
       st = saved;
       return make_error(errc::type_mismatch, start_off,
@@ -1233,14 +1264,19 @@ template <typename ElemT>
       const size_t start_off = st.cur.offset();
       constexpr size_t N = std::variant_size_v<E>;
       bool matched = false;
+      error fatal_err{};
       [&]<size_t... Is>(std::index_sequence<Is...>) {
         auto try_alt = [&](auto idx_c) -> bool {
-          if (matched) return true;
+          if (matched || fatal_err.code != errc::ok) return true;
           constexpr size_t I = decltype(idx_c)::value;
           using alt_t = std::variant_alternative_t<I, E>;
           st = saved;
           if constexpr (std::same_as<alt_t, std::monostate>) {
             auto tok = read_scalar_token(st.cur, false, true);
+            if (!tok && is_fatal_yaml_variant_err(tok.error().code)) {
+              fatal_err = std::move(tok).error();
+              return true;
+            }
             if (tok && is_yaml_null(tok->str(), tok->quoted) &&
                 finish_inline_and_advance(st).has_value()) {
               elem.template emplace<I>();
@@ -1278,11 +1314,18 @@ template <typename ElemT>
               matched = true;
               return true;
             }
+            if (is_fatal_yaml_variant_err(r.error().code)) {
+              fatal_err = std::move(r).error();
+              return true;
+            }
             return false;
           }
         };
         (try_alt(std::integral_constant<size_t, Is>{}) || ...);
       }(std::make_index_sequence<N>{});
+      if (fatal_err.code != errc::ok) {
+        return unexpected<error>(std::move(fatal_err));
+      }
       if (!matched) {
         st = saved;
         return make_error(errc::type_mismatch, start_off,
@@ -1362,14 +1405,19 @@ template <typename T>
     const size_t start_off = st.cur.offset();
     constexpr size_t N = std::variant_size_v<U>;
     bool matched = false;
+    error fatal_err{};
     [&]<size_t... Is>(std::index_sequence<Is...>) {
       auto try_alt = [&](auto idx_c) -> bool {
-        if (matched) return true;
+        if (matched || fatal_err.code != errc::ok) return true;
         constexpr size_t I = decltype(idx_c)::value;
         using alt_t = std::variant_alternative_t<I, U>;
         st = saved;
         if constexpr (std::same_as<alt_t, std::monostate>) {
           auto tok = read_scalar_token(st.cur, false, true);
+          if (!tok && is_fatal_yaml_variant_err(tok.error().code)) {
+            fatal_err = std::move(tok).error();
+            return true;
+          }
           if (tok && is_yaml_null(tok->str(), tok->quoted) &&
               finish_inline_and_advance(st).has_value()) {
             val.template emplace<I>();
@@ -1380,10 +1428,14 @@ template <typename T>
         }
         else {
           alt_t cand{};
-          if (read_yaml_block_value(st, cand, opts, depth, block_indent)
-                  .has_value()) {
+          auto r = read_yaml_block_value(st, cand, opts, depth, block_indent);
+          if (r.has_value()) {
             val.template emplace<I>(std::move(cand));
             matched = true;
+            return true;
+          }
+          if (is_fatal_yaml_variant_err(r.error().code)) {
+            fatal_err = std::move(r).error();
             return true;
           }
           return false;
@@ -1391,6 +1443,9 @@ template <typename T>
       };
       (try_alt(std::integral_constant<size_t, Is>{}) || ...);
     }(std::make_index_sequence<N>{});
+    if (fatal_err.code != errc::ok) {
+      return unexpected<error>(std::move(fatal_err));
+    }
     if (!matched) {
       st = saved;
       return make_error(errc::type_mismatch, start_off,

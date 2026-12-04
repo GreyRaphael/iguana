@@ -274,7 +274,8 @@ IGUANA_FORCE_INLINE void write_scalar_payload(const T& v,
 }
 
 template <typename T>
-size_t measure_pb_message(const T& msg, small_size_vec& sizes);
+size_t measure_pb_message(const T& msg, small_size_vec& sizes,
+                          bool* valueless_err = nullptr);
 
 template <typename T, typename SizeVec>
 void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
@@ -282,7 +283,8 @@ void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
 
 template <encoding_mode Mode, bool OmitDefault, typename T>
 size_t measure_pb_field(uint32_t field_no, const T& val,
-                        small_size_vec& sizes) {
+                        small_size_vec& sizes,
+                        bool* valueless_err = nullptr) {
   using U = std::remove_cvref_t<T>;
   constexpr wire_type wt = scalar_wire_type<U, Mode>();
   const size_t tag_sz = varint_size(make_tag(field_no, wt));
@@ -317,7 +319,7 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
     if (!val) {
       return 0;
     }
-    return measure_pb_field<Mode, false>(field_no, *val, sizes);
+    return measure_pb_field<Mode, false>(field_no, *val, sizes, valueless_err);
   }
   else if constexpr (sequence_container<U>) {
     using elem_t = typename U::value_type;
@@ -344,7 +346,8 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
     else {
       size_t total = 0;
       for (const auto& elem : val) {
-        total += measure_pb_field<Mode, false>(field_no, elem, sizes);
+        total += measure_pb_field<Mode, false>(field_no, elem, sizes,
+                                               valueless_err);
       }
       return total;
     }
@@ -355,8 +358,9 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       const size_t slot = sizes.size();
       sizes.push_back(0);
       const size_t entry_sz =
-          measure_pb_field<encoding_mode::normal, false>(1, k, sizes) +
-          measure_pb_field<Mode, false>(2, v, sizes);
+          measure_pb_field<encoding_mode::normal, false>(1, k, sizes,
+                                                         valueless_err) +
+          measure_pb_field<Mode, false>(2, v, sizes, valueless_err);
       sizes[slot] = static_cast<uint32_t>(entry_sz);
       total += tag_sz + varint_size(entry_sz) + entry_sz;
     }
@@ -365,7 +369,7 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
   else if constexpr (refl::reflectable<U>) {
     const size_t slot = sizes.size();
     sizes.push_back(0);
-    const size_t sub_sz = measure_pb_message(val, sizes);
+    const size_t sub_sz = measure_pb_message(val, sizes, valueless_err);
     if (sub_sz == 0) {
       sizes.resize(slot + 1);
       sizes[slot] = 0;
@@ -536,7 +540,8 @@ consteval auto make_oneof_fn_table() noexcept {
 }
 
 template <typename T>
-size_t measure_pb_message(const T& msg, small_size_vec& sizes) {
+size_t measure_pb_message(const T& msg, small_size_vec& sizes,
+                          bool* valueless_err) {
   using U = std::remove_cvref_t<T>;
   using Meta = pb_meta<U>;
   size_t total = 0;
@@ -547,21 +552,27 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes) {
     if constexpr (!decltype(info)::template has_attr<unknown_fields_t>) {
       constexpr encoding_mode mode = Meta::template mode_for<I>();
       if constexpr (variant_type<FT>) {
+        if (field.valueless_by_exception()) [[unlikely]] {
+          if (valueless_err) {
+            *valueless_err = true;
+          }
+          return;
+        }
         const size_t active = field.index();
         constexpr auto fn_table = make_oneof_fn_table<Meta, I, FT>();
         std::visit(
             [&](const auto& alt) {
               using AltT = std::remove_cvref_t<decltype(alt)>;
               if constexpr (!std::same_as<AltT, std::monostate>) {
-                total +=
-                    measure_pb_field<mode, false>(fn_table[active], alt, sizes);
+                total += measure_pb_field<mode, false>(fn_table[active], alt,
+                                                       sizes, valueless_err);
               }
             },
             field);
       }
       else {
         constexpr uint32_t fn = Meta::field_number_for(I, 0);
-        total += measure_pb_field<mode, true>(fn, field, sizes);
+        total += measure_pb_field<mode, true>(fn, field, sizes, valueless_err);
       }
     }
   });
@@ -584,17 +595,19 @@ void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
     if constexpr (!decltype(info)::template has_attr<unknown_fields_t>) {
       constexpr encoding_mode mode = Meta::template mode_for<I>();
       if constexpr (variant_type<FT>) {
-        const size_t active = field.index();
-        constexpr auto fn_table = make_oneof_fn_table<Meta, I, FT>();
-        std::visit(
-            [&](const auto& alt) {
-              using AltT = std::remove_cvref_t<decltype(alt)>;
-              if constexpr (!std::same_as<AltT, std::monostate>) {
-                write_pb_field<mode, false, 0>(fn_table[active], alt, sizes,
-                                               size_idx, writer);
-              }
-            },
-            field);
+        if (!field.valueless_by_exception()) [[likely]] {
+          const size_t active = field.index();
+          constexpr auto fn_table = make_oneof_fn_table<Meta, I, FT>();
+          std::visit(
+              [&](const auto& alt) {
+                using AltT = std::remove_cvref_t<decltype(alt)>;
+                if constexpr (!std::same_as<AltT, std::monostate>) {
+                  write_pb_field<mode, false, 0>(fn_table[active], alt, sizes,
+                                                 size_idx, writer);
+                }
+              },
+              field);
+        }
       }
       else {
         constexpr uint32_t fn = Meta::field_number_for(I, 0);
@@ -699,7 +712,12 @@ template <typename T>
     }
   }
   small_size_vec sizes;
-  const size_t total = measure_pb_message(value, sizes);
+  bool valueless_err = false;
+  const size_t total = measure_pb_message(value, sizes, &valueless_err);
+  if (valueless_err) [[unlikely]] {
+    return make_error(errc::invalid_argument, 0,
+                      "cannot serialize valueless std::variant");
+  }
   if (total > dst.size()) [[unlikely]] {
     return make_error(errc::buffer_overflow, 0,
                       "output span is smaller than serialized protobuf size");
@@ -755,7 +773,12 @@ template <typename T, typename Buffer>
   }
 
   small_size_vec sizes;
-  const size_t total = measure_pb_message(value, sizes);
+  bool valueless_err = false;
+  const size_t total = measure_pb_message(value, sizes, &valueless_err);
+  if (valueless_err) [[unlikely]] {
+    return make_error(errc::invalid_argument, 0,
+                      "cannot serialize valueless std::variant");
+  }
   if (total == 0) {
     return {};
   }

@@ -177,6 +177,9 @@ template <typename T>
     return val ? is_yaml_block_non_empty(*val) : false;
   }
   else if constexpr (variant_type<U>) {
+    if (val.valueless_by_exception()) [[unlikely]] {
+      return false;
+    }
     return std::visit(
         [](const auto& alt) -> bool {
           return is_yaml_block_non_empty(alt);
@@ -238,6 +241,10 @@ template <typename T>
     size_t seq_indent) {
   using U = std::remove_cvref_t<T>;
   if constexpr (variant_type<U>) {
+    if (elem.valueless_by_exception()) [[unlikely]] {
+      return make_error(errc::invalid_argument, 0,
+                        "cannot serialize valueless std::variant");
+    }
     return std::visit(
         [&](const auto& alt) -> expected<void, error> {
           if constexpr (std::same_as<std::remove_cvref_t<decltype(alt)>,
@@ -409,6 +416,10 @@ template <typename T>
                                       first_inline);
   }
   else if constexpr (variant_type<U>) {
+    if (val.valueless_by_exception()) [[unlikely]] {
+      return make_error(errc::invalid_argument, 0,
+                        "cannot serialize valueless std::variant");
+    }
     return std::visit(
         [&](const auto& alt) -> expected<void, error> {
           if constexpr (std::same_as<std::remove_cvref_t<decltype(alt)>,

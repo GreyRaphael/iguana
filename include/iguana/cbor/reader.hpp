@@ -76,6 +76,11 @@ template <typename T, size_t N, size_t I = 0>
   }
 }
 
+[[nodiscard]] constexpr bool is_fatal_cbor_variant_err(errc c) noexcept {
+  return c == errc::max_depth_exceeded || c == errc::truncated_data ||
+         c == errc::invalid_cbor_header || c == errc::invalid_cbor_break;
+}
+
 template <size_t I, bool AsBinary, typename VariantT>
 [[nodiscard]] inline expected<void, error> read_cbor_variant_alt(
     codec::binary_cursor& cur, VariantT& val, const std::byte* saved,
@@ -86,13 +91,22 @@ template <size_t I, bool AsBinary, typename VariantT>
     using alt_t = std::variant_alternative_t<I, VariantT>;
     if constexpr (std::same_as<alt_t, std::monostate>) {
       auto is_null = peek_is_null_or_undef(cur, opts.max_depth);
-      if (is_null && *is_null) {
+      if (!is_null) {
+        if (is_fatal_cbor_variant_err(is_null.error().code)) {
+          return unexpected<error>(std::move(is_null).error());
+        }
+        last_err = std::move(is_null).error();
+        cur.restore(saved);
+      }
+      else if (*is_null) {
         (void)cur.read_u8();
         val.template emplace<I>();
         matched = true;
         return {};
       }
-      cur.restore(saved);
+      else {
+        cur.restore(saved);
+      }
     }
     else {
       alt_t cand{};
@@ -102,6 +116,9 @@ template <size_t I, bool AsBinary, typename VariantT>
         val.template emplace<I>(std::move(cand));
         matched = true;
         return {};
+      }
+      if (is_fatal_cbor_variant_err(r.error().code)) {
+        return r;
       }
       last_err = std::move(r).error();
       cur.restore(saved);

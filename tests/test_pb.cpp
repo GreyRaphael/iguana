@@ -13,6 +13,9 @@
 #include <unordered_map>
 #include <variant>
 #include <vector>
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+#include <stdexcept>
+#endif
 
 #include "iguana/pb.hpp"
 
@@ -100,7 +103,29 @@ struct fixed_span_msg {
   std::span<const std::byte, 4> fixed_sp;
 };
 
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+struct valueless_box {
+  int32_t x{0};
+  valueless_box() = default;
+  explicit valueless_box(int32_t v) : x(v) {
+    if (v < 0) throw std::runtime_error("boom");
+  }
+  valueless_box(const valueless_box&) = default;
+  valueless_box(valueless_box&& o) noexcept(false) : x(o.x) {}
+  valueless_box& operator=(const valueless_box&) = default;
+  valueless_box& operator=(valueless_box&&) noexcept(false) = default;
+};
+#endif
+
 }  // namespace pb_test
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+template <>
+struct refl::meta_config<pb_test::valueless_box> {
+  static constexpr auto fields =
+      std::make_tuple(refl::field<&pb_test::valueless_box::x>());
+};
+#endif
 
 template <>
 struct refl::meta_config<pb_test::schema_configured> {
@@ -645,3 +670,32 @@ TEST_CASE("pb repeated many small packed chunks decode cleanly") {
     CHECK(res->f32s[i].value == i);
   }
 }
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+TEST_CASE("pb valueless variant returns invalid_argument without abort") {
+  struct inner_oneof {
+    std::variant<int32_t, pb_test::valueless_box> choice;
+  };
+  struct outer_oneof {
+    inner_oneof inner;
+  };
+
+  std::variant<int32_t, pb_test::valueless_box> valueless(1);
+  try {
+    valueless.emplace<1>(-1);
+  }
+  catch (const std::runtime_error&) {
+  }
+  REQUIRE(valueless.valueless_by_exception());
+
+  outer_oneof msg{{valueless}};
+  auto r_str = to_pb(msg);
+  REQUIRE(!r_str.has_value());
+  CHECK(r_str.error().code == errc::invalid_argument);
+
+  std::array<std::byte, 32> buf{};
+  auto r_span = to_pb(msg, std::span<std::byte>(buf));
+  REQUIRE(!r_span.has_value());
+  CHECK(r_span.error().code == errc::invalid_argument);
+}
+#endif
