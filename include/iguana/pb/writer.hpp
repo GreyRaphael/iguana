@@ -325,7 +325,7 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
         const size_t slot = sizes.size();
         sizes.push_back(0);
         size_t payload_sz = 0;
-        for (const auto& elem : val) {
+        for (const elem_t elem : val) {
           payload_sz += scalar_byte_size<Mode>(elem);
         }
         sizes[slot] = static_cast<uint32_t>(payload_sz);
@@ -444,7 +444,7 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
           writer.append_bytes(std::ranges::data(val), payload_sz);
         }
         else {
-          for (const auto& elem : val) {
+          for (const elem_t elem : val) {
             write_scalar_payload<Mode>(elem, writer);
           }
         }
@@ -454,7 +454,7 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
         write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
             field_no, wire_type::length_delimited, writer);
         writer.write_varint(payload_sz);
-        for (const auto& elem : val) {
+        for (const elem_t elem : val) {
           write_scalar_payload<Mode>(elem, writer);
         }
       }

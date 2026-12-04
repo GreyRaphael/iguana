@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "iguana/cbor/options.hpp"
 #include "iguana/cbor/wire.hpp"
@@ -201,9 +202,17 @@ template <bool AsBinary, typename T, typename Buffer>
                      fixed_array_type<U>) {
     const size_t len = static_cast<size_t>(std::ranges::distance(val));
     write_head(sink, 4u, static_cast<uint64_t>(len));
-    for (const auto& elem : val) {
-      if (auto r = write_cbor_value<AsBinary>(sink, elem, opts); !r) {
-        return r;
+    for (auto&& elem : val) {
+      if constexpr (std::same_as<U, std::vector<bool>>) {
+        const bool b = elem;
+        if (auto r = write_cbor_value<AsBinary>(sink, b, opts); !r) {
+          return r;
+        }
+      }
+      else {
+        if (auto r = write_cbor_value<AsBinary>(sink, elem, opts); !r) {
+          return r;
+        }
       }
     }
     return {};

@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/sink.hpp"
@@ -595,7 +596,7 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
                      fixed_array_type<U>) {
     sink.push_back('[');
     bool first = true;
-    for (const auto& elem : val) {
+    for (auto&& elem : val) {
       if (!first) {
         sink.push_back(',');
       }
@@ -603,8 +604,14 @@ template <bool IsJson5, typename Format, typename Opts, typename T>
       if (opts.pretty) {
         write_indent(sink, depth + 1, opts.indent);
       }
-      auto res = write_json_value_ex<IsJson5, Format>(sink, elem, opts,
-                                                      depth + 1);
+      expected<void, error> res{};
+      if constexpr (std::same_as<U, std::vector<bool>>) {
+        const bool b = elem;
+        res = write_json_value_ex<IsJson5, Format>(sink, b, opts, depth + 1);
+      }
+      else {
+        res = write_json_value_ex<IsJson5, Format>(sink, elem, opts, depth + 1);
+      }
       if (!res) {
         return res;
       }

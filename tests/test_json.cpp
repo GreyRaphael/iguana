@@ -388,3 +388,13 @@ TEST_CASE("json write failure rolls back partial output buffer") {
   CHECK(res.error().code == errc::invalid_number);
   CHECK(out == "prefix:");
 }
+
+TEST_CASE("json vector<bool> roundtrip") {
+  const std::vector<bool> src{true, false, true};
+  auto js = to_json(src);
+  REQUIRE(js.has_value());
+  CHECK(*js == "[true,false,true]");
+  auto back = from_json<std::vector<bool>>(*js);
+  REQUIRE(back.has_value());
+  CHECK(*back == src);
+}

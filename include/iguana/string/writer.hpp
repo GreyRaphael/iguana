@@ -13,6 +13,7 @@
 #include <tuple>
 #include <type_traits>
 #include <variant>
+#include <vector>
 
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/sink.hpp"
@@ -263,7 +264,7 @@ template <typename Range>
   sink.push_back('[');
   size_t count = 0;
   bool truncated = false;
-  for (const auto& elem : val) {
+  for (auto&& elem : val) {
     if (opts.max_elements > 0 && count == opts.max_elements) {
       truncated = true;
       break;
@@ -277,7 +278,14 @@ template <typename Range>
     if (opts.pretty) {
       write_indent(sink, depth + 1, opts.indent);
     }
-    auto res = write_string_value(sink, elem, opts, depth + 1, false);
+    expected<void, error> res{};
+    if constexpr (std::same_as<U, std::vector<bool>>) {
+      const bool b = elem;
+      res = write_string_value(sink, b, opts, depth + 1, false);
+    }
+    else {
+      res = write_string_value(sink, elem, opts, depth + 1, false);
+    }
     if (!res) {
       return res;
     }

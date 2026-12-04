@@ -471,3 +471,8 @@ TEST_CASE("function pointers, volatile pointers, member pointers, and UTF-8 / wi
   CHECK(out.find("ch16=65") != std::string::npos);
   CHECK(out.find("ch32=65") != std::string::npos);
 }
+
+TEST_CASE("string vector<bool> formatting") {
+  const std::vector<bool> flags{true, false, true};
+  CHECK(iguana::to_string(flags) == "[true, false, true]");
+}

@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/sink.hpp"
@@ -428,9 +429,17 @@ template <typename T>
       sink.append("[]\n", 3);
       return {};
     }
-    for (const auto& elem : val) {
-      if (auto r = write_yaml_block_seq_item(sink, elem, opts, indent); !r) {
-        return r;
+    for (auto&& elem : val) {
+      if constexpr (std::same_as<U, std::vector<bool>>) {
+        const bool b = elem;
+        if (auto r = write_yaml_block_seq_item(sink, b, opts, indent); !r) {
+          return r;
+        }
+      }
+      else {
+        if (auto r = write_yaml_block_seq_item(sink, elem, opts, indent); !r) {
+          return r;
+        }
       }
     }
     return {};

@@ -230,3 +230,12 @@ TEST_CASE("yaml meta_config, required fields, unknown fields, and errors") {
   CHECK(!depth_err.has_value());
   CHECK(depth_err.error().code == errc::max_depth_exceeded);
 }
+
+TEST_CASE("yaml vector<bool> roundtrip") {
+  const std::vector<bool> src{true, false, true};
+  auto yml = to_yaml(src);
+  REQUIRE(yml.has_value());
+  auto back = from_yaml<std::vector<bool>>(*yml);
+  REQUIRE(back.has_value());
+  CHECK(*back == src);
+}

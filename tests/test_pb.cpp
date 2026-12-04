@@ -525,3 +525,18 @@ TEST_CASE("pb_size, to_pb span overload, small_size_vec overflow, and packed bul
   REQUIRE(mn_back.has_value());
   CHECK(*mn_back == mn);
 }
+
+TEST_CASE("pb vector<bool> roundtrip preserves packed bits") {
+  struct bool_bundle {
+    std::vector<bool> flags;
+    bool operator==(const bool_bundle&) const = default;
+  };
+  bool_bundle src{{true, false, true, true, false}};
+  CHECK(pb_size(src) > 0);
+  auto wire = to_pb(src);
+  REQUIRE(wire.has_value());
+  CHECK(wire->size() == pb_size(src));
+  auto back = from_pb<bool_bundle>(*wire);
+  REQUIRE(back.has_value());
+  CHECK(*back == src);
+}

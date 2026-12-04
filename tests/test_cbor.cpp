@@ -569,3 +569,12 @@ TEST_CASE("cbor error handling and malformed inputs") {
     CHECK(r_trail.error().code == iguana::errc::trailing_characters);
   }
 }
+
+TEST_CASE("cbor vector<bool> roundtrip") {
+  const std::vector<bool> src{true, false, true};
+  auto wire = iguana::to_cbor(src);
+  REQUIRE(wire.has_value());
+  auto back = iguana::from_cbor<std::vector<bool>>(*wire);
+  REQUIRE(back.has_value());
+  CHECK(*back == src);
+}

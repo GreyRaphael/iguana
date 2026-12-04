@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/sink.hpp"
@@ -182,9 +183,17 @@ template <bool AsBinary, typename T, typename Buffer>
                      fixed_array_type<U>) {
     const size_t len = static_cast<size_t>(std::ranges::distance(val));
     if (auto h = write_array_header(sink, len); !h) return h;
-    for (const auto& elem : val) {
-      if (auto r = write_msgpack_value<AsBinary>(sink, elem, opts); !r) {
-        return r;
+    for (auto&& elem : val) {
+      if constexpr (std::same_as<U, std::vector<bool>>) {
+        const bool b = elem;
+        if (auto r = write_msgpack_value<AsBinary>(sink, b, opts); !r) {
+          return r;
+        }
+      }
+      else {
+        if (auto r = write_msgpack_value<AsBinary>(sink, elem, opts); !r) {
+          return r;
+        }
       }
     }
     return {};
