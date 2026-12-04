@@ -609,3 +609,55 @@ TEST_CASE("msgpack variant fatal error preservation and valueless handling") {
   CHECK(wres.error().code == iguana::errc::invalid_argument);
 #endif
 }
+
+TEST_CASE("msgpack nullptr_t, fixed span, ext32 skip, and capped reserve") {
+  // nullptr_t roundtrip & invalid inputs
+  auto nil_wire = iguana::to_msgpack(nullptr);
+  REQUIRE(nil_wire.has_value());
+  CHECK(*nil_wire == bytes({0xC0}));
+  auto nil_back = iguana::from_msgpack<std::nullptr_t>(*nil_wire);
+  REQUIRE(nil_back.has_value());
+  CHECK(*nil_back == nullptr);
+
+  auto nil_c1 = iguana::from_msgpack<std::nullptr_t>(bytes({0xC1}));
+  REQUIRE(!nil_c1.has_value());
+  CHECK(nil_c1.error().code == iguana::errc::invalid_msgpack_type);
+
+  auto nil_bad = iguana::from_msgpack<std::nullptr_t>(bytes({0x01}));
+  REQUIRE(!nil_bad.has_value());
+  CHECK(nil_bad.error().code == iguana::errc::type_mismatch);
+
+  // Top-level fixed-extent std::span<const std::byte, 4>
+  const std::array<std::byte, 4> raw4{std::byte{0x12}, std::byte{0x34},
+                                      std::byte{0x56}, std::byte{0x78}};
+  std::span<const std::byte, 4> sp4(raw4);
+  auto sp_wire = iguana::to_msgpack(sp4);
+  REQUIRE(sp_wire.has_value());
+  std::array<std::byte, 4> dummy{};
+  std::span<const std::byte, 4> sp_dst(dummy);
+  REQUIRE(iguana::from_msgpack(sp_dst, *sp_wire).has_value());
+  CHECK(sp_dst[0] == std::byte{0x12});
+  CHECK(sp_dst[3] == std::byte{0x78});
+
+  auto sp_bad = iguana::from_msgpack(sp_dst, bytes({0xC4, 0x02, 0x01, 0x02}));
+  REQUIRE(!sp_bad.has_value());
+  CHECK(sp_bad.error().code == iguana::errc::type_mismatch);
+
+  // ext32 with 0xFFFFFFFF length must fail with truncated_data without wrapping
+  auto ext_err = iguana::from_msgpack<msgpack_test::simple_point>(bytes(
+      {0x83, 0xA1, 'x', 0x01, 0xA3, 'e', 'x', 't', 0xC9, 0xFF, 0xFF, 0xFF, 0xFF,
+       0xA1, 'y', 0x02}));
+  REQUIRE(!ext_err.has_value());
+  CHECK(ext_err.error().code == iguana::errc::truncated_data);
+
+  // Capped initial reserve prevents OOM on large value_type forged counts
+  struct BigStruct {
+    std::array<uint8_t, 4096> pad{};
+  };
+  std::string forged_big = bytes({0xDD, 0x00, 0x0F, 0x42, 0x40});
+  forged_big.append(1000000u, '\0');
+  std::vector<BigStruct> big_vec;
+  auto oom_guard = iguana::from_msgpack(big_vec, forged_big);
+  REQUIRE(!oom_guard.has_value());
+  CHECK(oom_guard.error().code == iguana::errc::type_mismatch);
+}

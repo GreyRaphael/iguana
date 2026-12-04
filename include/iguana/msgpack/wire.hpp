@@ -734,7 +734,8 @@ template <typename FloatT>
     case 0xC9u: {
       auto n = cur.read_be<uint32_t>();
       if (!n) return unexpected<error>(n.error());
-      return cur.skip(1u + static_cast<size_t>(*n));
+      if (auto r = cur.skip(1u); !r) return r;
+      return cur.skip(static_cast<size_t>(*n));
     }
     case 0xCAu:
     case 0xCEu:

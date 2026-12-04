@@ -54,6 +54,22 @@ template <bool AsBinary, typename T>
                                          read_options>) {
     return codec::invoke_custom_reader<format>(val, cur, opts);
   }
+  else if constexpr (std::same_as<U, std::nullptr_t>) {
+    const std::byte* p = cur.cur();
+    const uint8_t b = std::to_integer<uint8_t>(*p);
+    if (b == 0xC0u) {
+      cur.restore(p + 1);
+      val = nullptr;
+      return {};
+    }
+    const size_t off = cur.offset();
+    cur.restore(p + 1);
+    if (b == 0xC1u) {
+      return make_error(errc::invalid_msgpack_type, off,
+                        "unused MessagePack format byte 0xC1");
+    }
+    return make_error(errc::type_mismatch, off, "expected MessagePack nil");
+  }
   else if constexpr (bool_type<U>) {
     const std::byte* p = cur.cur();
     const uint8_t b = std::to_integer<uint8_t>(*p);
@@ -124,7 +140,17 @@ template <bool AsBinary, typename T>
     if (!sp_res) return unexpected<error>(sp_res.error());
     if constexpr (span_type<U>) {
       if constexpr (std::same_as<typename U::element_type, const std::byte>) {
-        val = *sp_res;
+        if constexpr (U::extent != std::dynamic_extent) {
+          if (sp_res->size() != U::extent) {
+            return cur.make_err(
+                errc::type_mismatch,
+                "MessagePack binary length mismatch for fixed span");
+          }
+          val = U(sp_res->data(), U::extent);
+        }
+        else {
+          val = *sp_res;
+        }
         return {};
       }
       else {
@@ -297,7 +323,14 @@ template <bool AsBinary, typename T>
     if (!len_res) return unexpected<error>(len_res.error());
     val.clear();
     if constexpr (requires { val.reserve(*len_res); }) {
-      val.reserve(*len_res);
+      constexpr size_t kMaxInitBytes = 64u * 1024u;
+      constexpr size_t kElemSize = sizeof(typename U::value_type) > 0
+                                       ? sizeof(typename U::value_type)
+                                       : 1u;
+      const size_t max_init =
+          (kMaxInitBytes / kElemSize) > 0 ? (kMaxInitBytes / kElemSize) : 1u;
+      const size_t target = *len_res;
+      val.reserve(target < max_init ? target : max_init);
     }
     for (size_t i = 0; i < *len_res; ++i) {
       typename U::value_type item{};
