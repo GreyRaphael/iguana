@@ -97,6 +97,11 @@ struct custom_point {
   bool operator==(const custom_point&) const = default;
 };
 
+struct tagged_ts {
+  int64_t epoch{};
+  bool operator==(const tagged_ts&) const = default;
+};
+
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 struct valueless_box {
   int32_t x{0};
@@ -159,6 +164,33 @@ struct iguana::custom_codec<cbor_test::custom_point, iguana::cbor::format> {
       return rx;
     }
     return iguana::cbor::detail::read_int_checked(cur, v.y, opts.max_depth);
+  }
+};
+
+template <>
+struct iguana::custom_codec<cbor_test::tagged_ts, iguana::cbor::format> {
+  template <typename Sink>
+  static iguana::expected<void, iguana::error> write(
+      const cbor_test::tagged_ts& v, Sink& sink,
+      const iguana::cbor::write_options&) {
+    iguana::cbor::detail::write_head(sink, 6u, 1u);
+    iguana::cbor::detail::write_int(sink, v.epoch);
+    return {};
+  }
+
+  template <typename Cursor>
+  static iguana::expected<void, iguana::error> read(
+      cbor_test::tagged_ts& v, Cursor& cur,
+      const iguana::cbor::read_options& opts) {
+    auto h = iguana::cbor::detail::read_head(cur);
+    if (!h) {
+      return iguana::unexpected<iguana::error>(h.error());
+    }
+    if (h->major != 6u || h->arg != 1u) {
+      return cur.make_err(iguana::errc::type_mismatch,
+                          "expected CBOR tag 1 for tagged_ts");
+    }
+    return iguana::cbor::detail::read_int_checked(cur, v.epoch, opts.max_depth);
   }
 };
 
@@ -622,4 +654,83 @@ TEST_CASE("cbor variant fatal error preservation and valueless handling") {
   REQUIRE(!wres.has_value());
   CHECK(wres.error().code == iguana::errc::invalid_argument);
 #endif
+}
+
+TEST_CASE("cbor RFC 8949 deterministic map and struct key ordering") {
+  struct canon_keys {
+    int bb;
+    int a;
+    int aa;
+    int z;
+    bool operator==(const canon_keys&) const = default;
+  };
+  canon_keys src{1, 2, 3, 4};
+  auto s_wire = iguana::to_cbor(src, {.deterministic = true});
+  REQUIRE(s_wire.has_value());
+  const std::string expected_str_map =
+      bytes({0xA4, 0x61, 'a', 0x02, 0x61, 'z', 0x04, 0x62, 'a', 'a', 0x03,
+             0x62, 'b', 'b', 0x01});
+  CHECK(*s_wire == expected_str_map);
+  auto s_back = iguana::from_cbor<canon_keys>(*s_wire);
+  REQUIRE(s_back.has_value());
+  CHECK(*s_back == src);
+
+  std::map<std::string, int> ord_map{{"bb", 1}, {"a", 2}, {"aa", 3}, {"z", 4}};
+  std::unordered_map<std::string, int> unord_map{
+      {"bb", 1}, {"a", 2}, {"aa", 3}, {"z", 4}};
+  auto m1 = iguana::to_cbor(ord_map, {.deterministic = true});
+  auto m2 = iguana::to_cbor(unord_map, {.deterministic = true});
+  REQUIRE(m1.has_value());
+  REQUIRE(m2.has_value());
+  CHECK(*m1 == expected_str_map);
+  CHECK(*m2 == expected_str_map);
+
+  std::map<int, int> int_map{{-2, 1}, {-1, 2}, {0, 3}, {10, 4}, {100, 5}};
+  auto im_wire = iguana::to_cbor(int_map, {.deterministic = true});
+  REQUIRE(im_wire.has_value());
+  CHECK(*im_wire ==
+        bytes({0xA5, 0x00, 0x03, 0x0A, 0x04, 0x18, 0x64, 0x05, 0x20, 0x02,
+               0x21, 0x01}));
+}
+
+TEST_CASE("cbor custom_codec tag preservation, fixed span, and capped reserve") {
+  // custom_codec observes Tag 1
+  cbor_test::tagged_ts ts{1700000000};
+  auto ts_wire = iguana::to_cbor(ts);
+  REQUIRE(ts_wire.has_value());
+  CHECK(static_cast<uint8_t>((*ts_wire)[0]) == 0xC1u);
+  auto ts_back = iguana::from_cbor<cbor_test::tagged_ts>(*ts_wire);
+  REQUIRE(ts_back.has_value());
+  CHECK(*ts_back == ts);
+  auto untagged_err =
+      iguana::from_cbor<cbor_test::tagged_ts>(bytes({0x01}));
+  REQUIRE(!untagged_err.has_value());
+  CHECK(untagged_err.error().code == iguana::errc::type_mismatch);
+
+  // Top-level fixed-extent std::span<const std::byte, 4>
+  const std::array<std::byte, 4> raw4{std::byte{0xDE}, std::byte{0xAD},
+                                      std::byte{0xBE}, std::byte{0xEF}};
+  std::span<const std::byte, 4> sp4(raw4);
+  auto sp_wire = iguana::to_cbor(sp4);
+  REQUIRE(sp_wire.has_value());
+  std::array<std::byte, 4> dummy{};
+  std::span<const std::byte, 4> sp_dst(dummy);
+  REQUIRE(iguana::from_cbor(sp_dst, *sp_wire).has_value());
+  CHECK(sp_dst[0] == std::byte{0xDE});
+  CHECK(sp_dst[3] == std::byte{0xEF});
+
+  auto sp_bad = iguana::from_cbor(sp_dst, bytes({0x42, 0x01, 0x02}));
+  REQUIRE(!sp_bad.has_value());
+  CHECK(sp_bad.error().code == iguana::errc::type_mismatch);
+
+  // Capped initial reserve prevents OOM on large value_type forged counts
+  struct BigStruct {
+    std::array<uint8_t, 4096> pad{};
+  };
+  std::string forged_big = bytes({0x9A, 0x00, 0x0F, 0x42, 0x40});
+  forged_big.append(1000000u, '\0');
+  std::vector<BigStruct> big_vec;
+  auto oom_guard = iguana::from_cbor(big_vec, forged_big);
+  REQUIRE(!oom_guard.has_value());
+  CHECK(oom_guard.error().code == iguana::errc::type_mismatch);
 }

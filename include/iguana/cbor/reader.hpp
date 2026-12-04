@@ -319,6 +319,17 @@ template <bool AsBinary, typename T>
     return cur.make_err(errc::max_depth_exceeded,
                         "CBOR nesting exceeds max_depth");
   }
+  if (cur.eof()) [[unlikely]] {
+    return cur.make_err(errc::truncated_data, "unexpected end of CBOR input");
+  }
+
+  using U = std::remove_cvref_t<T>;
+
+  if constexpr (codec::has_custom_reader<U, format, codec::binary_cursor,
+                                         read_options>) {
+    return codec::invoke_custom_reader<format>(val, cur, opts);
+  }
+  else {
   {
     const std::byte* p = cur.cur();
     const std::byte* err_pos = p;
@@ -335,13 +346,7 @@ template <bool AsBinary, typename T>
     return cur.make_err(errc::truncated_data, "unexpected end of CBOR input");
   }
 
-  using U = std::remove_cvref_t<T>;
-
-  if constexpr (codec::has_custom_reader<U, format, codec::binary_cursor,
-                                         read_options>) {
-    return codec::invoke_custom_reader<format>(val, cur, opts);
-  }
-  else if constexpr (std::same_as<U, std::nullptr_t>) {
+  if constexpr (std::same_as<U, std::nullptr_t>) {
     const std::byte* p = cur.cur();
     const std::byte* start = p;
     const std::byte* err_pos = p;
@@ -390,7 +395,17 @@ template <bool AsBinary, typename T>
       if constexpr (std::same_as<typename U::element_type, const std::byte>) {
         auto sv = read_definite_sv(cur, 2u, opts.max_depth);
         if (!sv) return unexpected<error>(sv.error());
-        val = U(reinterpret_cast<const std::byte*>(sv->data()), sv->size());
+        if constexpr (U::extent != std::dynamic_extent) {
+          if (sv->size() != U::extent) {
+            return cur.make_err(
+                errc::type_mismatch,
+                "CBOR byte string length mismatch for fixed span");
+          }
+          val = U(reinterpret_cast<const std::byte*>(sv->data()), U::extent);
+        }
+        else {
+          val = U(reinterpret_cast<const std::byte*>(sv->data()), sv->size());
+        }
         return {};
       }
       else {
@@ -535,7 +550,14 @@ template <bool AsBinary, typename T>
                           "CBOR array length exceeds remaining bytes");
       }
       if constexpr (requires { val.reserve(static_cast<size_t>(h.arg)); }) {
-        val.reserve(static_cast<size_t>(h.arg));
+        constexpr size_t kMaxInitBytes = 64u * 1024u;
+        constexpr size_t kElemSize = sizeof(typename U::value_type) > 0
+                                         ? sizeof(typename U::value_type)
+                                         : 1u;
+        const size_t max_init =
+            (kMaxInitBytes / kElemSize) > 0 ? (kMaxInitBytes / kElemSize) : 1u;
+        const size_t target = static_cast<size_t>(h.arg);
+        val.reserve(target < max_init ? target : max_init);
       }
       for (uint64_t i = 0; i < h.arg; ++i) {
         typename U::value_type item{};
@@ -934,6 +956,7 @@ template <bool AsBinary, typename T>
     static_assert(sizeof(U) == 0, "type is not deserializable from CBOR");
     return cur.make_err(errc::unsupported_type,
                         "type is not deserializable from CBOR");
+  }
   }
 }
 
