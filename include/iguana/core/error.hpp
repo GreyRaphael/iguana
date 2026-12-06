@@ -67,6 +67,13 @@ enum class errc : uint16_t {
   invalid_msgpack_type,
   invalid_cbor_header,
   invalid_cbor_break,
+
+  // TOML / INI errors
+  expected_equals,
+  invalid_key,
+  invalid_table_header,
+  invalid_datetime,
+  table_redefinition,
 };
 
 [[nodiscard]] constexpr std::string_view errc_name(errc code) noexcept {
@@ -163,6 +170,16 @@ enum class errc : uint16_t {
       return "invalid_cbor_header";
     case errc::invalid_cbor_break:
       return "invalid_cbor_break";
+    case errc::expected_equals:
+      return "expected_equals";
+    case errc::invalid_key:
+      return "invalid_key";
+    case errc::invalid_table_header:
+      return "invalid_table_header";
+    case errc::invalid_datetime:
+      return "invalid_datetime";
+    case errc::table_redefinition:
+      return "table_redefinition";
   }
   return "unknown_error";
 }
