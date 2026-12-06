@@ -119,10 +119,10 @@ include(FetchContent)
 FetchContent_Declare(
   iguana
   GIT_REPOSITORY https://github.com/GreyRaphael/iguana.git
-  GIT_TAG v1.2.0
+  GIT_TAG v1.2.1
 )
 FetchContent_MakeAvailable(iguana)
 target_link_libraries(your_app PRIVATE iguana::iguana)
 ```
 
-作为子项目引入时，`IGUANA_BUILD_TESTS` 与 `IGUANA_BUILD_EXAMPLES` 自动默认为 `OFF`；也可以直接从 [GitHub Releases](https://github.com/GreyRaphael/iguana/releases) 下载 `iguana-v1.2.0-headers.tar.gz` / `.zip`（解压即得 `third_party/iguana/`、`third_party/refl/` 与 `README.md`），将 `third_party` 加入头文件搜索路径（`-Ithird_party`）零 CMake 引入 `#include "iguana/iguana.hpp"`。
+作为子项目引入时，`IGUANA_BUILD_TESTS` 与 `IGUANA_BUILD_EXAMPLES` 自动默认为 `OFF`；也可以直接从 [GitHub Releases](https://github.com/GreyRaphael/iguana/releases) 下载 `iguana-v1.2.1-headers.tar.gz` / `.zip`（解压即得 `third_party/iguana/`、`third_party/refl/` 与 `README.md`），将 `third_party` 加入头文件搜索路径（`-Ithird_party`）零 CMake 引入 `#include "iguana/iguana.hpp"`。
