@@ -69,12 +69,14 @@
 
 ## 二、多格式行为差异对比
 
-| 维度 | `json` | `json5` | `yaml` | `pb` | `msgpack` / `cbor` | `string` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `NaN` / `Inf` | 默认报错；`allow_nan_inf_as_null=true` 时写 `null` | `allow_nan_inf=true`（默认）写 `NaN` / `Infinity` | 写 `.nan` / `.inf` / `-.inf` | IEEE-754 原始字节 | IEEE-754 原始字节 | 写 `nan` / `inf` / `-inf` |
-| 枚举输出 | 字符串名或底层整数 | 字符串名或底层整数 | 字符串名或底层整数 | 始终为 varint 整数 | 字符串名或底层整数 | 枚举名，未命中回退 `Enum(val)` |
-| 二进制负载（`std::byte` 范围 / `iguana::binary`） | `std::byte` 需先转码或用 `custom_codec` | 同左 | 同左 | 编码为 proto `bytes` | 编码为 `bin` / Major Type 2 | 输出 `<bin:N bytes ...>` 十六进制预览 |
-| 未支持类型处理 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 安全回退为 `<TypeName>` |
+| 维度 | `json` | `json5` | `yaml` | `toml` | `ini` | `pb` | `msgpack` / `cbor` | `string` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `NaN` / `Inf` | 默认报错；`allow_nan_inf_as_null=true` 时写 `null` | `allow_nan_inf=true`（默认）写 `NaN` / `Infinity` | 写 `.nan` / `.inf` / `-.inf` | 写 `nan` / `inf` / `-inf` | 写 `nan` / `inf` / `-inf` | IEEE-754 原始字节 | IEEE-754 原始字节 | 写 `nan` / `inf` / `-inf` |
+| 枚举输出 | 字符串名或底层整数 | 字符串名或底层整数 | 字符串名或底层整数 | 字符串名或底层整数 | 字符串名或底层整数 | 始终为 varint 整数 | 字符串名或底层整数 | 枚举名，未命中回退 `Enum(val)` |
+| 空值 / `optional` | 写 `null` | 写 `null` | 写 `null` | 字段省略键；数组内空值报 `unsupported_type` | 字段默认省略键（可配 `key =`）；`key = ""` 保留空串 | 未出现字段保留默认 | 写 `nil` / `null` | 输出 `null` 或解引用值 |
+| 原生日期时间 | 需 `custom_codec` | 需 `custom_codec` | 需 `custom_codec` | 原生 `iguana::toml::{date,time,local_datetime,offset_datetime}` | 需 `custom_codec` | 需 `custom_codec` | 需 `custom_codec` | 可反射输出或 `custom_codec` |
+| 二进制负载（`std::byte` 范围 / `iguana::binary`） | `std::byte` 需先转码或用 `custom_codec` | 同左 | 同左 | 同左 | 同左 | 编码为 proto `bytes` | 编码为 `bin` / Major Type 2 | 输出 `<bin:N bytes ...>` 十六进制预览 |
+| 未支持类型处理 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错（数组内空值及非表根等报错） | 编译期 `static_assert` 报错（二维嵌套数组等报 `unsupported_type`） | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 安全回退为 `<TypeName>` |
 
 ---
 

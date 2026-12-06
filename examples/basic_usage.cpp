@@ -108,6 +108,30 @@ int main() {
   }
   std::cout << "=== YAML ===\n" << *yaml_res << "\n";
 
+  // TOML
+  auto toml_res = iguana::to_toml(cfg);
+  auto toml_back = toml_res.and_then([](const std::string& doc) {
+    std::cout << "=== TOML ===\n" << doc << '\n';
+    return iguana::from_toml<ServerConfig>(doc);
+  });
+  if (!toml_back) {
+    std::cerr << toml_back.error().describe() << '\n';
+    return 1;
+  }
+  std::cout << "decoded_toml_name=" << toml_back->name << "\n\n";
+
+  // INI
+  auto ini_res = iguana::to_ini(cfg);
+  auto ini_back = ini_res.and_then([](const std::string& doc) {
+    std::cout << "=== INI ===\n" << doc << '\n';
+    return iguana::from_ini<ServerConfig>(doc);
+  });
+  if (!ini_back) {
+    std::cerr << ini_back.error().describe() << '\n';
+    return 1;
+  }
+  std::cout << "decoded_ini_name=" << ini_back->name << "\n\n";
+
   // Protobuf + monadic chaining
   Account acc{1001, "alice", "do_not_serialize"};
   auto pb_roundtrip =

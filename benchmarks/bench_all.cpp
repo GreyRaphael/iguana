@@ -307,5 +307,25 @@ int main() {
   };
   run_bench("YAML Order", ord, yaml_w, yaml_r, kSlowIters);
 
+  std::printf("\n=== TOML ===\n");
+  auto toml_w = [](const auto& v, std::string& out) {
+    return iguana::to_toml(v, out);
+  };
+  auto toml_r = [](auto& v, std::string_view in) {
+    return iguana::from_toml(v, in);
+  };
+  run_bench("TOML Order", ord, toml_w, toml_r, kSlowIters);
+  run_bench("TOML MarketTick", tick, toml_w, toml_r, kSlowIters);
+
+  std::printf("\n=== INI ===\n");
+  auto ini_w = [](const auto& v, std::string& out) {
+    return iguana::to_ini(v, out);
+  };
+  auto ini_r = [](auto& v, std::string_view in) {
+    return iguana::from_ini(v, in);
+  };
+  run_bench("INI Order", ord, ini_w, ini_r, kSlowIters);
+  run_bench("INI MarketTick", tick, ini_w, ini_r, kSlowIters);
+
   return 0;
 }

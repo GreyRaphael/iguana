@@ -1,6 +1,6 @@
 # iguana (C++20+ Header-Only)
 
-纯 C++20+、零第三方运行时依赖的 Header-Only 编译期反射与多格式序列化库，原生跨平台支持 **Linux / Windows / macOS**，当前支持 **JSON**、**JSON5**、**YAML**、**Protobuf (proto3 binary wire)**、**MessagePack** 与 **CBOR (RFC 8949)**。
+纯 C++20+、零第三方运行时依赖的 Header-Only 编译期反射与多格式序列化库，原生跨平台支持 **Linux / Windows / macOS**，当前支持 **JSON**、**JSON5**、**YAML**、**TOML (v1.0.0)**、**INI**、**Protobuf (proto3 binary wire)**、**MessagePack** 与 **CBOR (RFC 8949)**。
 
 ## 核心特性
 
@@ -17,7 +17,7 @@
 - **二进制字节与零拷贝视图统一约定**：
   - `std::vector<uint8_t>` 保持跨格式整数数组语义；`std::vector<std::byte>`、`std::span<const std::byte>`、`std::array<std::byte, N>` 及附加 `iguana::binary` 属性的 `std::string` / `std::string_view` 映射为 MessagePack `bin` 与 CBOR Major Type 2。
 - **面向未来的 Codec 抽象**：
-  - 通过 `iguana::codec::codec_traits<Format>`、`custom_codec<T, Format>`、`text_cursor`/`binary_cursor`、`string_sink`/`byte_sink` 抽象，轻松扩展 TOML 等更多协议。
+  - 通过 `iguana::codec::codec_traits<Format>`、`custom_codec<T, Format>`、`text_cursor`/`binary_cursor`、`string_sink`/`byte_sink` 抽象，轻松扩展更多自定义协议。
 
 ## 编译器基线
 
@@ -42,6 +42,8 @@ int main() {
   auto json_str = iguana::to_json(cfg, {.pretty = true});
   auto json5_str = iguana::to_json5(cfg, {.pretty = true});
   auto yaml_str = iguana::to_yaml(cfg);
+  auto toml_str = iguana::to_toml(cfg);
+  auto ini_str = iguana::to_ini(cfg);
   auto pb_bytes = iguana::to_pb(cfg);
   auto mp_bytes = iguana::to_msgpack(cfg, {.struct_as_array = true});
   auto cbor_bytes = iguana::to_cbor(cfg, {.deterministic = true});
@@ -63,6 +65,8 @@ int main() {
 | JSON | `iguana/json.hpp` | `iguana::json` | `test_json` |
 | JSON5 | `iguana/json5.hpp` | `iguana::json5` | `test_json5` |
 | YAML | `iguana/yaml.hpp` | `iguana::yaml` | `test_yaml` |
+| TOML (v1.0.0) | `iguana/toml.hpp` | `iguana::toml` | `test_toml` |
+| INI | `iguana/ini.hpp` | `iguana::ini` | `test_ini` |
 | Protobuf | `iguana/pb.hpp` | `iguana::pb` | `test_pb` |
 | MessagePack | `iguana/msgpack.hpp` | `iguana::msgpack` | `test_msgpack` |
 | CBOR (RFC 8949) | `iguana/cbor.hpp` | `iguana::cbor` | `test_cbor` |
