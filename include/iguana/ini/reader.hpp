@@ -75,7 +75,14 @@ struct ini_child;
 struct ini_section {
   size_t offset{0};
   std::vector<ini_entry> entries{};
-  std::vector<ini_child> children{};
+  std::vector<ini_child> children;
+
+  ini_section();
+  ~ini_section();
+  ini_section(const ini_section&);
+  ini_section(ini_section&&);
+  ini_section& operator=(const ini_section&);
+  ini_section& operator=(ini_section&&);
 
   [[nodiscard]] ini_entry* find_entry(std::string_view key,
                                       bool case_insensitive) noexcept;
@@ -92,6 +99,13 @@ struct ini_child {
   size_t offset{0};
   ini_section section{};
 };
+
+inline ini_section::ini_section() = default;
+inline ini_section::~ini_section() = default;
+inline ini_section::ini_section(const ini_section&) = default;
+inline ini_section::ini_section(ini_section&&) = default;
+inline ini_section& ini_section::operator=(const ini_section&) = default;
+inline ini_section& ini_section::operator=(ini_section&&) = default;
 
 inline ini_entry* ini_section::find_entry(std::string_view key,
                                           bool case_insensitive) noexcept {

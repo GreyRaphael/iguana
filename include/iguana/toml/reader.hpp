@@ -72,12 +72,27 @@ struct toml_entry;
 
 struct toml_array {
   bool is_aot{false};
-  std::vector<toml_node> elements{};
+  std::vector<toml_node> elements;
+
+  toml_array();
+  ~toml_array();
+  toml_array(const toml_array&);
+  toml_array(toml_array&&);
+  toml_array& operator=(const toml_array&);
+  toml_array& operator=(toml_array&&);
 };
 
 struct toml_table {
   table_origin origin{table_origin::root};
-  std::vector<toml_entry> entries{};
+  std::vector<toml_entry> entries;
+
+  toml_table();
+  explicit toml_table(table_origin o);
+  ~toml_table();
+  toml_table(const toml_table&);
+  toml_table(toml_table&&);
+  toml_table& operator=(const toml_table&);
+  toml_table& operator=(toml_table&&);
 
   [[nodiscard]] toml_node* find(std::string_view key) noexcept;
   [[nodiscard]] const toml_node* find(std::string_view key) const noexcept;
@@ -88,13 +103,42 @@ struct toml_node {
   size_t raw_len{0};
   std::variant<toml_string, toml_int, toml_float, bool, date, time,
                local_datetime, offset_datetime, toml_array, toml_table>
-      value{};
+      value;
+
+  toml_node();
+  ~toml_node();
+  toml_node(const toml_node&);
+  toml_node(toml_node&&);
+  toml_node& operator=(const toml_node&);
+  toml_node& operator=(toml_node&&);
 };
 
 struct toml_entry {
   toml_string key{};
   toml_node value{};
 };
+
+inline toml_array::toml_array() = default;
+inline toml_array::~toml_array() = default;
+inline toml_array::toml_array(const toml_array&) = default;
+inline toml_array::toml_array(toml_array&&) = default;
+inline toml_array& toml_array::operator=(const toml_array&) = default;
+inline toml_array& toml_array::operator=(toml_array&&) = default;
+
+inline toml_table::toml_table() = default;
+inline toml_table::toml_table(table_origin o) : origin(o) {}
+inline toml_table::~toml_table() = default;
+inline toml_table::toml_table(const toml_table&) = default;
+inline toml_table::toml_table(toml_table&&) = default;
+inline toml_table& toml_table::operator=(const toml_table&) = default;
+inline toml_table& toml_table::operator=(toml_table&&) = default;
+
+inline toml_node::toml_node() = default;
+inline toml_node::~toml_node() = default;
+inline toml_node::toml_node(const toml_node&) = default;
+inline toml_node::toml_node(toml_node&&) = default;
+inline toml_node& toml_node::operator=(const toml_node&) = default;
+inline toml_node& toml_node::operator=(toml_node&&) = default;
 
 inline toml_node* toml_table::find(std::string_view key) noexcept {
   for (auto& e : entries) {
@@ -949,7 +993,7 @@ inline void skip_hspace(codec::text_cursor& cur) noexcept {
     if (!existing) {
       toml_node sub;
       sub.offset = seg.offset;
-      sub.value = toml_table{table_origin::dotted_key, {}};
+      sub.value = toml_table(table_origin::dotted_key);
       tbl->entries.push_back(toml_entry{seg, std::move(sub)});
       tbl = &std::get<toml_table>(tbl->entries.back().value.value);
     }
@@ -1027,7 +1071,7 @@ inline void skip_hspace(codec::text_cursor& cur) noexcept {
                         "maximum TOML nesting depth exceeded");
   }
   cur.advance();  // '{'
-  toml_table tbl{table_origin::inline_table, {}};
+  toml_table tbl(table_origin::inline_table);
   skip_hspace(cur);
   if (cur.consume('}')) {
     out.value = std::move(tbl);
@@ -1146,7 +1190,7 @@ resolve_table_header(toml_table& root, const std::vector<toml_string>& path,
     if (!existing) {
       toml_node sub;
       sub.offset = seg.offset;
-      sub.value = toml_table{table_origin::implicit_super, {}};
+      sub.value = toml_table(table_origin::implicit_super);
       tbl->entries.push_back(toml_entry{seg, std::move(sub)});
       tbl = &std::get<toml_table>(tbl->entries.back().value.value);
     }
@@ -1185,7 +1229,7 @@ resolve_table_header(toml_table& root, const std::vector<toml_string>& path,
       arr.is_aot = true;
       toml_node elem;
       elem.offset = header_off;
-      elem.value = toml_table{table_origin::aot_elem, {}};
+      elem.value = toml_table(table_origin::aot_elem);
       arr.elements.push_back(std::move(elem));
       toml_node arr_node;
       arr_node.offset = header_off;
@@ -1203,7 +1247,7 @@ resolve_table_header(toml_table& root, const std::vector<toml_string>& path,
     }
     toml_node elem;
     elem.offset = header_off;
-    elem.value = toml_table{table_origin::aot_elem, {}};
+    elem.value = toml_table(table_origin::aot_elem);
     arr->elements.push_back(std::move(elem));
     return std::pair<toml_table*, uint32_t>{
         &std::get<toml_table>(arr->elements.back().value), active_depth};
@@ -1212,7 +1256,7 @@ resolve_table_header(toml_table& root, const std::vector<toml_string>& path,
   if (!existing) {
     toml_node sub;
     sub.offset = header_off;
-    sub.value = toml_table{table_origin::explicit_header, {}};
+    sub.value = toml_table(table_origin::explicit_header);
     tbl->entries.push_back(toml_entry{leaf, std::move(sub)});
     return std::pair<toml_table*, uint32_t>{
         &std::get<toml_table>(tbl->entries.back().value.value), active_depth};
@@ -1254,7 +1298,7 @@ resolve_table_header(toml_table& root, const std::vector<toml_string>& path,
   toml_node root_node;
   root_node.offset = static_cast<size_t>(cur_ptr - orig_begin);
   root_node.raw_len = static_cast<size_t>(orig_end - cur_ptr);
-  root_node.value = toml_table{table_origin::root, {}};
+  root_node.value = toml_table(table_origin::root);
 
   toml_table* active_table = &std::get<toml_table>(root_node.value);
   uint32_t active_depth = 0;
