@@ -148,6 +148,8 @@ jobs:
             check(iguana::to_json(src), [](Payload& d, const std::string& s) { return iguana::from_json(d, s); });
             check(iguana::to_json(src), [](Payload& d, const std::string& s) { return iguana::from_json5(d, s); });
             check(iguana::to_yaml(src), [](Payload& d, const std::string& s) { return iguana::from_yaml(d, s); });
+            check(iguana::to_toml(src), [](Payload& d, const std::string& s) { return iguana::from_toml(d, s); });
+            check(iguana::to_ini(src), [](Payload& d, const std::string& s) { return iguana::from_ini(d, s); });
             check(iguana::to_pb(src), [](Payload& d, const std::string& s) { return iguana::from_pb(d, s); });
             check(iguana::to_msgpack(src), [](Payload& d, const std::string& s) { return iguana::from_msgpack(d, s); });
             check(iguana::to_cbor(src), [](Payload& d, const std::string& s) { return iguana::from_cbor(d, s); });

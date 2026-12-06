@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(iguana VERSION 1.1.1 LANGUAGES CXX)
+project(iguana VERSION 1.2.0 LANGUAGES CXX)
 
 string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" IGUANA_IS_TOP_LEVEL)
 option(IGUANA_BUILD_TESTS "Build iguana unit tests" ${IGUANA_IS_TOP_LEVEL})

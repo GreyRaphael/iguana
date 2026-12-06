@@ -122,7 +122,7 @@ jobs:
                   buckets["📦 其他变更"].append(f"- {subj} (`{sha}`)")
 
           out = [f"# iguana {tag} 发布说明\n"]
-          out.append("纯 C++20+、零第三方运行时依赖的 Header-Only 编译期反射与多格式序列化库（支持 JSON / JSON5 / YAML / Protobuf / MessagePack / CBOR / String，跨平台支持 Linux / macOS / Windows）。\n")
+          out.append("纯 C++20+、零第三方运行时依赖的 Header-Only 编译期反射与多格式序列化库（支持 JSON / JSON5 / YAML / TOML / INI / Protobuf / MessagePack / CBOR / String，跨平台支持 Linux / macOS / Windows）。\n")
           for title, _ in groups:
               items = buckets[title]
               if items:
