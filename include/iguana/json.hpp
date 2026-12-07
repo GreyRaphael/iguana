@@ -1,12 +1,14 @@
 #pragma once
 
 #include <concepts>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "iguana/codec/codec.hpp"
 #include "iguana/codec/cursor.hpp"
+#include "iguana/codec/file.hpp"
 #include "iguana/codec/sink.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
@@ -95,6 +97,28 @@ template <typename T>
     return unexpected<error>(std::move(res).error());
   }
   return value;
+}
+
+template <typename T>
+[[nodiscard]] inline expected<void, error> to_file_json(
+    const T& value, const std::filesystem::path& path,
+    const json::write_options& opts = {}) {
+  return to_file<json::format>(value, path, opts);
+}
+
+template <typename T>
+  requires codec::file_deserializable<T>
+[[nodiscard]] inline expected<void, error> from_file_json(
+    T& value, const std::filesystem::path& path,
+    const json::read_options& opts = {}) {
+  return from_file<json::format>(value, path, opts);
+}
+
+template <typename T>
+  requires codec::file_deserializable<T> && std::default_initializable<T>
+[[nodiscard]] inline expected<T, error> from_file_json(
+    const std::filesystem::path& path, const json::read_options& opts = {}) {
+  return from_file<json::format, T>(path, opts);
 }
 
 }  // namespace iguana

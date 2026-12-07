@@ -1,11 +1,13 @@
 #pragma once
 
 #include <concepts>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "iguana/codec/codec.hpp"
+#include "iguana/codec/file.hpp"
 #include "iguana/codec/sink.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
@@ -83,6 +85,28 @@ template <typename T>
     return unexpected<error>(std::move(res).error());
   }
   return value;
+}
+
+template <typename T>
+[[nodiscard]] inline expected<void, error> to_file_toml(
+    const T& value, const std::filesystem::path& path,
+    const toml::write_options& opts = {}) {
+  return to_file<toml::format>(value, path, opts);
+}
+
+template <typename T>
+  requires codec::file_deserializable<T>
+[[nodiscard]] inline expected<void, error> from_file_toml(
+    T& value, const std::filesystem::path& path,
+    const toml::read_options& opts = {}) {
+  return from_file<toml::format>(value, path, opts);
+}
+
+template <typename T>
+  requires codec::file_deserializable<T> && std::default_initializable<T>
+[[nodiscard]] inline expected<T, error> from_file_toml(
+    const std::filesystem::path& path, const toml::read_options& opts = {}) {
+  return from_file<toml::format, T>(path, opts);
 }
 
 }  // namespace iguana

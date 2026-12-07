@@ -1,11 +1,13 @@
 #pragma once
 
 #include <concepts>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "iguana/codec/codec.hpp"
+#include "iguana/codec/file.hpp"
 #include "iguana/codec/sink.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
@@ -82,6 +84,28 @@ template <typename T>
     return unexpected<error>(std::move(res).error());
   }
   return value;
+}
+
+template <typename T>
+[[nodiscard]] inline expected<void, error> to_file_ini(
+    const T& value, const std::filesystem::path& path,
+    const ini::write_options& opts = {}) {
+  return to_file<ini::format>(value, path, opts);
+}
+
+template <typename T>
+  requires codec::file_deserializable<T>
+[[nodiscard]] inline expected<void, error> from_file_ini(
+    T& value, const std::filesystem::path& path,
+    const ini::read_options& opts = {}) {
+  return from_file<ini::format>(value, path, opts);
+}
+
+template <typename T>
+  requires codec::file_deserializable<T> && std::default_initializable<T>
+[[nodiscard]] inline expected<T, error> from_file_ini(
+    const std::filesystem::path& path, const ini::read_options& opts = {}) {
+  return from_file<ini::format, T>(path, opts);
 }
 
 }  // namespace iguana

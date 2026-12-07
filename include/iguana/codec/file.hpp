@@ -21,7 +21,7 @@
 
 namespace iguana::codec {
 
-namespace detail {
+namespace file_detail {
 
 template <typename T>
 struct is_const_byte_span : std::false_type {};
@@ -30,14 +30,14 @@ template <size_t Extent>
 struct is_const_byte_span<std::span<const std::byte, Extent>>
     : std::true_type {};
 
-}  // namespace detail
+}  // namespace file_detail
 
 // Top-level borrowing views cannot safely outlive the temporary file buffer
 // allocated inside from_file_* calls.
 template <typename T>
 concept file_borrowing_view =
     string_view_type<T> ||
-    detail::is_const_byte_span<std::remove_cvref_t<T>>::value;
+    file_detail::is_const_byte_span<std::remove_cvref_t<T>>::value;
 
 template <typename T>
 concept file_deserializable = !file_borrowing_view<T>;
@@ -53,7 +53,7 @@ concept file_readable_format =
                         typename codec_traits<Format>::input_type> &&
     requires { typename codec_traits<Format>::read_options; };
 
-namespace detail {
+namespace file_detail {
 
 [[nodiscard]] inline expected<std::string, error> read_file_bytes(
     const std::filesystem::path& path) {
@@ -176,7 +176,7 @@ namespace detail {
   return {};
 }
 
-}  // namespace detail
+}  // namespace file_detail
 
 }  // namespace iguana::codec
 
@@ -189,7 +189,7 @@ template <typename Format, typename T>
     const typename codec_traits<Format>::write_options& opts = {}) {
   return serialize<Format>(value, opts).and_then(
       [&path](const std::string& bytes) -> expected<void, error> {
-        return codec::detail::write_file_bytes(path, bytes);
+        return codec::file_detail::write_file_bytes(path, bytes);
       });
 }
 
@@ -198,7 +198,7 @@ template <typename Format, typename T>
 [[nodiscard]] inline expected<void, error> from_file(
     T& value, const std::filesystem::path& path,
     const typename codec_traits<Format>::read_options& opts = {}) {
-  return codec::detail::read_file_bytes(path).and_then(
+  return codec::file_detail::read_file_bytes(path).and_then(
       [&value, &opts](const std::string& bytes) -> expected<void, error> {
         return deserialize<Format>(value, std::string_view(bytes), opts);
       });

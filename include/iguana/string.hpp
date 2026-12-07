@@ -1,9 +1,11 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <type_traits>
 
 #include "iguana/codec/codec.hpp"
+#include "iguana/codec/file.hpp"
 #include "iguana/codec/sink.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
@@ -85,6 +87,25 @@ template <typename T>
     return "nullptr";
   }
   return to_string(*ptr, opts);
+}
+
+template <typename T>
+  requires (!detail::reflectable_ptr<T>)
+[[nodiscard]] inline expected<void, error> to_file_string(
+    const T& value, const std::filesystem::path& path,
+    const string::write_options& opts = {}) {
+  return to_file<string::format>(value, path, opts);
+}
+
+template <typename T>
+  requires refl::reflectable<std::remove_const_t<T>>
+[[nodiscard]] inline expected<void, error> to_file_string(
+    T* ptr, const std::filesystem::path& path,
+    const string::write_options& opts = {}) {
+  if (!ptr) {
+    return codec::file_detail::write_file_bytes(path, "nullptr");
+  }
+  return to_file_string(*ptr, path, opts);
 }
 
 }  // namespace iguana
