@@ -21,6 +21,7 @@
 #include "iguana/core/config.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
+#include "iguana/core/utf8.hpp"
 #include "iguana/pb/schema.hpp"
 #include "iguana/pb/wire.hpp"
 #include "refl/meta.hpp"
@@ -273,18 +274,42 @@ IGUANA_FORCE_INLINE void write_scalar_payload(const T& v,
   }
 }
 
-template <typename T>
+[[nodiscard]] IGUANA_NOINLINE inline bool check_pb_write_utf8_cold(
+    std::string_view sv) noexcept {
+  return iguana::detail::is_valid_utf8(sv);
+}
+
+IGUANA_FORCE_INLINE void set_measure_err(errc* err_out, errc code) noexcept {
+  if (err_out && *err_out == errc::ok) {
+    *err_out = code;
+  }
+}
+
+[[nodiscard]] inline unexpected<error> make_measure_error(errc err) noexcept {
+  if (err == errc::invalid_utf8) {
+    return make_error(errc::invalid_utf8, 0,
+                      "invalid UTF-8 in protobuf string field");
+  }
+  if (err == errc::buffer_overflow) {
+    return make_error(errc::buffer_overflow, 0,
+                      "protobuf message size exceeds 2 GiB limit");
+  }
+  return make_error(errc::invalid_argument, 0,
+                    "cannot serialize valueless std::variant");
+}
+
+template <bool ValidateUtf8 = false, typename T>
 size_t measure_pb_message(const T& msg, small_size_vec& sizes,
-                          bool* valueless_err = nullptr);
+                          errc* err_out = nullptr);
 
 template <typename T, typename SizeVec>
 void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
                       pb_raw_writer& writer);
 
-template <encoding_mode Mode, bool OmitDefault, typename T>
+template <encoding_mode Mode, bool OmitDefault, bool ValidateUtf8 = false,
+          typename T>
 size_t measure_pb_field(uint32_t field_no, const T& val,
-                        small_size_vec& sizes,
-                        bool* valueless_err = nullptr) {
+                        small_size_vec& sizes, errc* err_out = nullptr) {
   using U = std::remove_cvref_t<T>;
   constexpr wire_type wt = scalar_wire_type<U, Mode>();
   const size_t tag_sz = varint_size(make_tag(field_no, wt));
@@ -304,6 +329,16 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
         return 0;
       }
     }
+    if constexpr (ValidateUtf8 && Mode != encoding_mode::bytes) {
+      if (!check_pb_write_utf8_cold(sv)) [[unlikely]] {
+        set_measure_err(err_out, errc::invalid_utf8);
+        return 0;
+      }
+    }
+    if (sv.size() > max_pb_message_size) [[unlikely]] {
+      set_measure_err(err_out, errc::buffer_overflow);
+      return 0;
+    }
     return tag_sz + varint_size(sv.size()) + sv.size();
   }
   else if constexpr (pb_bytes_type<U>) {
@@ -313,13 +348,18 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
         return 0;
       }
     }
+    if (len > max_pb_message_size) [[unlikely]] {
+      set_measure_err(err_out, errc::buffer_overflow);
+      return 0;
+    }
     return tag_sz + varint_size(len) + len;
   }
   else if constexpr (optional_type<U> || smart_ptr_type<U>) {
     if (!val) {
       return 0;
     }
-    return measure_pb_field<Mode, false>(field_no, *val, sizes, valueless_err);
+    return measure_pb_field<Mode, false, ValidateUtf8>(field_no, *val, sizes,
+                                                       err_out);
   }
   else if constexpr (sequence_container<U>) {
     using elem_t = typename U::value_type;
@@ -329,7 +369,12 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       }
       constexpr size_t fixed_sz = fixed_elem_wire_size<elem_t, Mode>();
       if constexpr (fixed_sz > 0 && std::ranges::sized_range<U>) {
-        const size_t payload_sz = std::ranges::size(val) * fixed_sz;
+        const size_t elem_cnt = std::ranges::size(val);
+        if (elem_cnt > max_pb_message_size / fixed_sz) [[unlikely]] {
+          set_measure_err(err_out, errc::buffer_overflow);
+          return 0;
+        }
+        const size_t payload_sz = elem_cnt * fixed_sz;
         return tag_sz + varint_size(payload_sz) + payload_sz;
       }
       else {
@@ -339,6 +384,10 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
         for (const elem_t elem : val) {
           payload_sz += scalar_byte_size<Mode>(elem);
         }
+        if (payload_sz > max_pb_message_size) [[unlikely]] {
+          set_measure_err(err_out, errc::buffer_overflow);
+          return 0;
+        }
         sizes[slot] = static_cast<uint32_t>(payload_sz);
         return tag_sz + varint_size(payload_sz) + payload_sz;
       }
@@ -346,8 +395,12 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
     else {
       size_t total = 0;
       for (const auto& elem : val) {
-        total += measure_pb_field<Mode, false>(field_no, elem, sizes,
-                                               valueless_err);
+        total += measure_pb_field<Mode, false, ValidateUtf8>(field_no, elem,
+                                                             sizes, err_out);
+      }
+      if (total > max_pb_message_size) [[unlikely]] {
+        set_measure_err(err_out, errc::buffer_overflow);
+        return 0;
       }
       return total;
     }
@@ -358,18 +411,30 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       const size_t slot = sizes.size();
       sizes.push_back(0);
       const size_t entry_sz =
-          measure_pb_field<encoding_mode::normal, false>(1, k, sizes,
-                                                         valueless_err) +
-          measure_pb_field<Mode, false>(2, v, sizes, valueless_err);
+          measure_pb_field<encoding_mode::normal, false, ValidateUtf8>(
+              1, k, sizes, err_out) +
+          measure_pb_field<Mode, false, ValidateUtf8>(2, v, sizes, err_out);
+      if (entry_sz > max_pb_message_size) [[unlikely]] {
+        set_measure_err(err_out, errc::buffer_overflow);
+        return 0;
+      }
       sizes[slot] = static_cast<uint32_t>(entry_sz);
       total += tag_sz + varint_size(entry_sz) + entry_sz;
+    }
+    if (total > max_pb_message_size) [[unlikely]] {
+      set_measure_err(err_out, errc::buffer_overflow);
+      return 0;
     }
     return total;
   }
   else if constexpr (refl::reflectable<U>) {
     const size_t slot = sizes.size();
     sizes.push_back(0);
-    const size_t sub_sz = measure_pb_message(val, sizes, valueless_err);
+    const size_t sub_sz = measure_pb_message<ValidateUtf8>(val, sizes, err_out);
+    if (sub_sz > max_pb_message_size) [[unlikely]] {
+      set_measure_err(err_out, errc::buffer_overflow);
+      return 0;
+    }
     if (sub_sz == 0) {
       sizes.resize(slot + 1);
       sizes[slot] = 0;
@@ -539,9 +604,8 @@ consteval auto make_oneof_fn_table() noexcept {
   }(std::make_index_sequence<std::variant_size_v<VariantT>>{});
 }
 
-template <typename T>
-size_t measure_pb_message(const T& msg, small_size_vec& sizes,
-                          bool* valueless_err) {
+template <bool ValidateUtf8, typename T>
+size_t measure_pb_message(const T& msg, small_size_vec& sizes, errc* err_out) {
   using U = std::remove_cvref_t<T>;
   using Meta = pb_meta<U>;
   size_t total = 0;
@@ -553,9 +617,7 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes,
       constexpr encoding_mode mode = Meta::template mode_for<I>();
       if constexpr (variant_type<FT>) {
         if (field.valueless_by_exception()) [[unlikely]] {
-          if (valueless_err) {
-            *valueless_err = true;
-          }
+          set_measure_err(err_out, errc::invalid_argument);
           return;
         }
         const size_t active = field.index();
@@ -564,21 +626,26 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes,
             [&](const auto& alt) {
               using AltT = std::remove_cvref_t<decltype(alt)>;
               if constexpr (!std::same_as<AltT, std::monostate>) {
-                total += measure_pb_field<mode, false>(fn_table[active], alt,
-                                                       sizes, valueless_err);
+                total += measure_pb_field<mode, false, ValidateUtf8>(
+                    fn_table[active], alt, sizes, err_out);
               }
             },
             field);
       }
       else {
         constexpr uint32_t fn = Meta::field_number_for(I, 0);
-        total += measure_pb_field<mode, true>(fn, field, sizes, valueless_err);
+        total += measure_pb_field<mode, true, ValidateUtf8>(fn, field, sizes,
+                                                            err_out);
       }
     }
   });
 
   if constexpr (Meta::has_unknown_fields) {
     total += refl::meta<U>::template get<*Meta::unknown_fields_index>(msg).size();
+  }
+  if (total > max_pb_message_size) [[unlikely]] {
+    set_measure_err(err_out, errc::buffer_overflow);
+    return 0;
   }
   return total;
 }
@@ -626,12 +693,16 @@ void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
 }
 
 template <typename T>
-[[nodiscard]] size_t measure_pb_root(const T& value) {
+[[nodiscard]] size_t measure_pb_root(const T& value,
+                                     const write_options& opts = {}) {
   using U = std::remove_cvref_t<T>;
   static_assert(refl::reflectable<U>,
                 "Protobuf root type must be a reflectable message struct");
   small_size_vec sizes;
-  return measure_pb_message(value, sizes);
+  if (opts.validate_utf8) [[unlikely]] {
+    return measure_pb_message<true>(value, sizes);
+  }
+  return measure_pb_message<false>(value, sizes);
 }
 
 template <typename T>
@@ -712,11 +783,11 @@ template <typename T>
     }
   }
   small_size_vec sizes;
-  bool valueless_err = false;
-  const size_t total = measure_pb_message(value, sizes, &valueless_err);
-  if (valueless_err) [[unlikely]] {
-    return make_error(errc::invalid_argument, 0,
-                      "cannot serialize valueless std::variant");
+  errc measure_err = errc::ok;
+  const size_t total =
+      measure_pb_message<false>(value, sizes, &measure_err);
+  if (measure_err != errc::ok) [[unlikely]] {
+    return make_measure_error(measure_err);
   }
   if (total > dst.size()) [[unlikely]] {
     return make_error(errc::buffer_overflow, 0,
@@ -732,7 +803,7 @@ template <typename T>
 
 template <typename T, typename Buffer>
 [[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> write_pb_root(
-    const T& value, Buffer& out, const write_options&) {
+    const T& value, Buffer& out, const write_options& opts) {
   using U = std::remove_cvref_t<T>;
   static_assert(refl::reflectable<U>,
                 "Protobuf root type must be a reflectable message struct");
@@ -773,11 +844,12 @@ template <typename T, typename Buffer>
   }
 
   small_size_vec sizes;
-  bool valueless_err = false;
-  const size_t total = measure_pb_message(value, sizes, &valueless_err);
-  if (valueless_err) [[unlikely]] {
-    return make_error(errc::invalid_argument, 0,
-                      "cannot serialize valueless std::variant");
+  errc measure_err = errc::ok;
+  const size_t total = opts.validate_utf8
+                           ? measure_pb_message<true>(value, sizes, &measure_err)
+                           : measure_pb_message<false>(value, sizes, &measure_err);
+  if (measure_err != errc::ok) [[unlikely]] {
+    return make_measure_error(measure_err);
   }
   if (total == 0) {
     return {};

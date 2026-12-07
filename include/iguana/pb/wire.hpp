@@ -25,6 +25,8 @@ enum class wire_type : uint8_t {
 };
 
 inline constexpr uint32_t max_field_number = (uint32_t{1} << 29) - 1;
+inline constexpr size_t max_pb_message_size =
+    static_cast<size_t>(std::numeric_limits<int32_t>::max());
 
 [[nodiscard]] constexpr bool is_valid_field_number(uint32_t field_no) noexcept {
   return field_no >= 1 && field_no <= max_field_number &&

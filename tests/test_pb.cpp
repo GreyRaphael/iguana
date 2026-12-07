@@ -103,6 +103,13 @@ struct fixed_span_msg {
   std::span<const std::byte, 4> fixed_sp;
 };
 
+struct utf8_and_binary {
+  std::string text;
+  std::string bin_pb;
+  std::string bin_attr;
+  bool operator==(const utf8_and_binary&) const = default;
+};
+
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 struct valueless_box {
   int32_t x{0};
@@ -155,6 +162,16 @@ template <>
 struct refl::meta_config<pb_test::fixed_span_msg> {
   static constexpr auto fields = std::make_tuple(
       refl::field<&pb_test::fixed_span_msg::fixed_sp>(iguana::pb::tag<1>));
+};
+
+template <>
+struct refl::meta_config<pb_test::utf8_and_binary> {
+  static constexpr auto fields = std::make_tuple(
+      refl::field<&pb_test::utf8_and_binary::text>(iguana::pb::tag<1>),
+      refl::field<&pb_test::utf8_and_binary::bin_pb>(iguana::pb::tag<2>,
+                                                     iguana::pb::bytes),
+      refl::field<&pb_test::utf8_and_binary::bin_attr>(iguana::pb::tag<3>,
+                                                       iguana::binary));
 };
 
 namespace {
@@ -699,3 +716,46 @@ TEST_CASE("pb valueless variant returns invalid_argument without abort") {
   CHECK(r_span.error().code == errc::invalid_argument);
 }
 #endif
+
+TEST_CASE("pb configurable UTF-8 validation, iguana::binary, and max_message_size") {
+  const std::string raw_non_utf8("\xFF\xFE\x00\x80", 4);
+  pb_test::utf8_and_binary bad_text{raw_non_utf8, raw_non_utf8, raw_non_utf8};
+
+  // Default options preserve backwards compatibility.
+  auto wire_compat = to_pb(bad_text);
+  REQUIRE(wire_compat.has_value());
+  auto back_compat = from_pb<pb_test::utf8_and_binary>(*wire_compat);
+  REQUIRE(back_compat.has_value());
+  CHECK(*back_compat == bad_text);
+
+  // Strict UTF-8 mode rejects invalid UTF-8 in string fields on write & read.
+  auto w_bad = to_pb(bad_text, pb::write_options{.validate_utf8 = true});
+  REQUIRE(!w_bad.has_value());
+  CHECK(w_bad.error().code == errc::invalid_utf8);
+
+  auto r_bad =
+      from_pb<pb_test::utf8_and_binary>(*wire_compat, {.validate_utf8 = true});
+  REQUIRE(!r_bad.has_value());
+  CHECK(r_bad.error().code == errc::invalid_utf8);
+
+  // Valid UTF-8 in string + arbitrary non-UTF-8 in pb::bytes and iguana::binary succeed.
+  pb_test::utf8_and_binary valid_msg{"hello 世界 😀", raw_non_utf8, raw_non_utf8};
+  auto w_ok = to_pb(valid_msg, pb::write_options{.validate_utf8 = true});
+  REQUIRE(w_ok.has_value());
+  auto r_ok = from_pb<pb_test::utf8_and_binary>(*w_ok, {.validate_utf8 = true});
+  REQUIRE(r_ok.has_value());
+  CHECK(*r_ok == valid_msg);
+
+  // Both pb::bytes and iguana::binary export as `bytes` in to_proto.
+  const std::string schema =
+      pb::to_proto<pb_test::utf8_and_binary>("Utf8AndBinary");
+  CHECK(schema.find("  string text = 1;") != std::string::npos);
+  CHECK(schema.find("  bytes bin_pb = 2;") != std::string::npos);
+  CHECK(schema.find("  bytes bin_attr = 3;") != std::string::npos);
+
+  // max_message_size limit blocks oversized wire inputs.
+  auto r_too_big = from_pb<pb_test::utf8_and_binary>(
+      *w_ok, {.max_message_size = w_ok->size() - 1});
+  REQUIRE(!r_too_big.has_value());
+  CHECK(r_too_big.error().code == errc::buffer_overflow);
+}

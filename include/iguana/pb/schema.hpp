@@ -14,6 +14,7 @@
 #include <utility>
 #include <variant>
 
+#include "iguana/core/attrs.hpp"
 #include "iguana/core/concepts.hpp"
 #include "iguana/pb/wire.hpp"
 #include "refl/attrs.hpp"
@@ -24,10 +25,14 @@ namespace iguana::pb {
 
 struct format {};
 
-struct write_options {};
+struct write_options {
+  bool validate_utf8 = false;
+};
 
 struct read_options {
   uint32_t max_depth = 100;
+  bool validate_utf8 = false;
+  size_t max_message_size = max_pb_message_size;
 };
 
 // Schema attributes usable inside refl::meta_config<T> fields
@@ -308,7 +313,8 @@ struct pb_meta {
     using Leaf = pb_leaf_type_t<typename FI::value_type>;
     constexpr bool has_zz = FI::template has_attr<zigzag_t>;
     constexpr bool has_fx = FI::template has_attr<fixed_t>;
-    constexpr bool has_by = FI::template has_attr<bytes_t>;
+    constexpr bool has_by = FI::template has_attr<bytes_t> ||
+                            FI::template has_attr<iguana::binary_t>;
     static_assert(!(has_zz && has_fx),
                   "pb::zigzag and pb::fixed are mutually exclusive");
     static_assert(!has_zz || std::same_as<Leaf, int32_t> ||
@@ -319,8 +325,9 @@ struct pb_meta {
                       std::same_as<Leaf, int64_t> ||
                       std::same_as<Leaf, uint64_t>,
                   "pb::fixed requires 32-bit or 64-bit integer");
-    static_assert(!has_by || string_like<Leaf>,
-                  "pb::bytes requires std::string or std::string_view");
+    static_assert(
+        !has_by || string_like<Leaf> || pb_bytes_type<Leaf>,
+        "pb::bytes / iguana::binary requires std::string, std::string_view, or byte container");
     if constexpr (has_zz) {
       return encoding_mode::zigzag;
     }

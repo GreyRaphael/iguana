@@ -22,6 +22,7 @@
 #include "iguana/core/config.hpp"
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
+#include "iguana/core/utf8.hpp"
 #include "iguana/pb/schema.hpp"
 #include "iguana/pb/wire.hpp"
 #include "refl/meta.hpp"
@@ -171,13 +172,22 @@ template <encoding_mode Mode, typename T>
   return {};
 }
 
-template <typename T>
+template <bool ValidateUtf8 = false, typename T>
 [[nodiscard]] expected<void, error> read_pb_message(codec::binary_cursor& cur,
                                                     T& msg,
                                                     const read_options& opts,
                                                     uint32_t depth);
 
-template <encoding_mode Mode, typename T>
+[[nodiscard]] IGUANA_NOINLINE inline expected<void, error>
+validate_pb_utf8_cold(std::string_view sv, size_t off) noexcept {
+  if (!iguana::detail::is_valid_utf8(sv)) {
+    return make_error(errc::invalid_utf8, off,
+                      "invalid UTF-8 in protobuf string field");
+  }
+  return {};
+}
+
+template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
 [[nodiscard]] expected<void, error> read_pb_field(
     codec::binary_cursor& cur, wire_type wt, uint32_t field_no, T& val,
     const read_options& opts, uint32_t depth) {
@@ -213,6 +223,12 @@ template <encoding_mode Mode, typename T>
     }
     const std::string_view sv(reinterpret_cast<const char*>(p), len);
     cur.restore(p + len);
+    if constexpr (ValidateUtf8 && Mode != encoding_mode::bytes) {
+      auto u8 = validate_pb_utf8_cold(sv, static_cast<size_t>(p - cur.begin()));
+      if (!u8) [[unlikely]] {
+        return u8;
+      }
+    }
     if constexpr (string_view_type<U>) {
       val = sv;
     }
@@ -283,19 +299,22 @@ template <encoding_mode Mode, typename T>
     if (!val.has_value()) {
       val.emplace();
     }
-    return read_pb_field<Mode>(cur, wt, field_no, *val, opts, depth);
+    return read_pb_field<Mode, ValidateUtf8>(cur, wt, field_no, *val, opts,
+                                             depth);
   }
   else if constexpr (unique_ptr_type<U>) {
     if (!val) {
       val = std::make_unique<typename U::element_type>();
     }
-    return read_pb_field<Mode>(cur, wt, field_no, *val, opts, depth);
+    return read_pb_field<Mode, ValidateUtf8>(cur, wt, field_no, *val, opts,
+                                             depth);
   }
   else if constexpr (shared_ptr_type<U>) {
     if (!val) {
       val = std::make_shared<typename U::element_type>();
     }
-    return read_pb_field<Mode>(cur, wt, field_no, *val, opts, depth);
+    return read_pb_field<Mode, ValidateUtf8>(cur, wt, field_no, *val, opts,
+                                             depth);
   }
   else if constexpr (sequence_container<U>) {
     using elem_t = typename U::value_type;
@@ -402,7 +421,8 @@ template <encoding_mode Mode, typename T>
             "expected length_delimited wire type for repeated field");
       }
       elem_t elem{};
-      auto r = read_pb_field<Mode>(cur, wt, field_no, elem, opts, depth);
+      auto r = read_pb_field<Mode, ValidateUtf8>(cur, wt, field_no, elem, opts,
+                                                 depth);
       if (!r) return r;
       val.push_back(std::move(elem));
       return {};
@@ -429,13 +449,14 @@ template <encoding_mode Mode, typename T>
       if (!tag_res) return unexpected<error>(tag_res.error());
       if (tag_res->field_number == 1 &&
           tag_res->type == scalar_wire_type<key_t, encoding_mode::normal>()) {
-        auto r = read_pb_field<encoding_mode::normal>(
+        auto r = read_pb_field<encoding_mode::normal, ValidateUtf8>(
             sub, tag_res->type, 1, k, opts, depth + 1);
         if (!r) return r;
       }
       else if (tag_res->field_number == 2 &&
                tag_res->type == scalar_wire_type<mapped_t, Mode>()) {
-        auto r = read_pb_field<Mode>(sub, tag_res->type, 2, v, opts, depth + 1);
+        auto r = read_pb_field<Mode, ValidateUtf8>(sub, tag_res->type, 2, v,
+                                                   opts, depth + 1);
         if (!r) return r;
       }
       else {
@@ -463,7 +484,7 @@ template <encoding_mode Mode, typename T>
     }
     codec::binary_cursor sub(cur.begin(), p, p + len);
     cur.restore(p + len);
-    return read_pb_message(sub, val, opts, depth + 1);
+    return read_pb_message<ValidateUtf8>(sub, val, opts, depth + 1);
   }
   else {
     static_assert(sizeof(U) == 0, "unsupported type in pb::reader");
@@ -471,7 +492,7 @@ template <encoding_mode Mode, typename T>
   }
 }
 
-template <typename T, size_t EntryIdx>
+template <typename T, size_t EntryIdx, bool ValidateUtf8 = false>
 [[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> invoke_pb_entry(
     T& msg, codec::binary_cursor& cur, wire_type wt, uint32_t field_no,
     const read_options& opts, uint32_t depth) {
@@ -488,15 +509,16 @@ template <typename T, size_t EntryIdx>
     else if constexpr (!refl::reflectable<AltT>) {
       field.template emplace<desc.alt_index>();
     }
-    return read_pb_field<desc.mode>(
+    return read_pb_field<desc.mode, ValidateUtf8>(
         cur, wt, field_no, std::get<desc.alt_index>(field), opts, depth);
   }
   else {
-    return read_pb_field<desc.mode>(cur, wt, field_no, field, opts, depth);
+    return read_pb_field<desc.mode, ValidateUtf8>(cur, wt, field_no, field,
+                                                  opts, depth);
   }
 }
 
-template <typename U, size_t Base, size_t Count>
+template <typename U, size_t Base, size_t Count, bool ValidateUtf8 = false>
 [[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> dispatch_pb_switch(
     size_t idx, U& msg, codec::binary_cursor& cur, wire_type wt, uint32_t fn,
     const read_options& opts, uint32_t depth) {
@@ -513,40 +535,48 @@ template <typename U, size_t Base, size_t Count>
   else if constexpr (Count <= 8) {
     switch (idx - Base) {
       case 0:
-        return invoke_pb_entry<U, Base + 0>(msg, cur, wt, fn, opts, depth);
+        return invoke_pb_entry<U, Base + 0, ValidateUtf8>(msg, cur, wt, fn,
+                                                          opts, depth);
       case 1:
         if constexpr (Count > 1) {
-          return invoke_pb_entry<U, Base + 1>(msg, cur, wt, fn, opts, depth);
+          return invoke_pb_entry<U, Base + 1, ValidateUtf8>(msg, cur, wt, fn,
+                                                            opts, depth);
         }
         break;
       case 2:
         if constexpr (Count > 2) {
-          return invoke_pb_entry<U, Base + 2>(msg, cur, wt, fn, opts, depth);
+          return invoke_pb_entry<U, Base + 2, ValidateUtf8>(msg, cur, wt, fn,
+                                                            opts, depth);
         }
         break;
       case 3:
         if constexpr (Count > 3) {
-          return invoke_pb_entry<U, Base + 3>(msg, cur, wt, fn, opts, depth);
+          return invoke_pb_entry<U, Base + 3, ValidateUtf8>(msg, cur, wt, fn,
+                                                            opts, depth);
         }
         break;
       case 4:
         if constexpr (Count > 4) {
-          return invoke_pb_entry<U, Base + 4>(msg, cur, wt, fn, opts, depth);
+          return invoke_pb_entry<U, Base + 4, ValidateUtf8>(msg, cur, wt, fn,
+                                                            opts, depth);
         }
         break;
       case 5:
         if constexpr (Count > 5) {
-          return invoke_pb_entry<U, Base + 5>(msg, cur, wt, fn, opts, depth);
+          return invoke_pb_entry<U, Base + 5, ValidateUtf8>(msg, cur, wt, fn,
+                                                            opts, depth);
         }
         break;
       case 6:
         if constexpr (Count > 6) {
-          return invoke_pb_entry<U, Base + 6>(msg, cur, wt, fn, opts, depth);
+          return invoke_pb_entry<U, Base + 6, ValidateUtf8>(msg, cur, wt, fn,
+                                                            opts, depth);
         }
         break;
       case 7:
         if constexpr (Count > 7) {
-          return invoke_pb_entry<U, Base + 7>(msg, cur, wt, fn, opts, depth);
+          return invoke_pb_entry<U, Base + 7, ValidateUtf8>(msg, cur, wt, fn,
+                                                            opts, depth);
         }
         break;
       default:
@@ -558,15 +588,15 @@ template <typename U, size_t Base, size_t Count>
   else {
     constexpr size_t Mid = Count / 2;
     if (idx < Base + Mid) {
-      return dispatch_pb_switch<U, Base, Mid>(idx, msg, cur, wt, fn, opts,
-                                              depth);
+      return dispatch_pb_switch<U, Base, Mid, ValidateUtf8>(idx, msg, cur, wt,
+                                                            fn, opts, depth);
     }
-    return dispatch_pb_switch<U, Base + Mid, Count - Mid>(idx, msg, cur, wt,
-                                                          fn, opts, depth);
+    return dispatch_pb_switch<U, Base + Mid, Count - Mid, ValidateUtf8>(
+        idx, msg, cur, wt, fn, opts, depth);
   }
 }
 
-template <typename T>
+template <bool ValidateUtf8, typename T>
 [[nodiscard]] expected<void, error> read_pb_message(codec::binary_cursor& cur,
                                                     T& msg,
                                                     const read_options& opts,
@@ -634,7 +664,7 @@ template <typename T>
 
       hint_idx = *found_idx + 1;
       if constexpr (Meta::wire_count <= 32) {
-        auto res = dispatch_pb_switch<U, 0, Meta::wire_count>(
+        auto res = dispatch_pb_switch<U, 0, Meta::wire_count, ValidateUtf8>(
             *found_idx, msg, cur, wt, fn, opts, depth);
         if (!res) [[unlikely]] {
           return res;
@@ -647,7 +677,7 @@ template <typename T>
         constexpr auto dispatch_table =
             []<size_t... Is>(std::index_sequence<Is...>) {
               return std::array<handler_t, Meta::wire_count>{
-                  &invoke_pb_entry<U, Is>...};
+                  &invoke_pb_entry<U, Is, ValidateUtf8>...};
             }(std::make_index_sequence<Meta::wire_count>{});
 
         auto res = dispatch_table[*found_idx](msg, cur, wt, fn, opts, depth);
@@ -662,14 +692,20 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] expected<void, error> read_pb_root(T& value,
-                                                 std::string_view input,
-                                                 const read_options& opts) {
+[[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> read_pb_root(
+    T& value, std::string_view input, const read_options& opts) {
   using U = std::remove_cvref_t<T>;
   static_assert(refl::reflectable<U>,
                 "Protobuf root type must be a reflectable message struct");
+  if (input.size() > opts.max_message_size) [[unlikely]] {
+    return make_error(errc::buffer_overflow, 0,
+                      "protobuf input exceeds max_message_size");
+  }
   codec::binary_cursor cur(input);
-  return read_pb_message(cur, value, opts, 0);
+  if (opts.validate_utf8) [[unlikely]] {
+    return read_pb_message<true>(cur, value, opts, 0);
+  }
+  return read_pb_message<false>(cur, value, opts, 0);
 }
 
 }  // namespace iguana::pb::detail
