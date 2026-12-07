@@ -6,8 +6,8 @@
 #include <type_traits>
 
 #define IGUANA_VERSION_MAJOR 1
-#define IGUANA_VERSION_MINOR 2
-#define IGUANA_VERSION_PATCH 1
+#define IGUANA_VERSION_MINOR 3
+#define IGUANA_VERSION_PATCH 0
 
 #if defined(_MSC_VER)
 #  define IGUANA_COMPILER_MSVC 1

@@ -115,8 +115,10 @@ jobs:
           #include <array>
           #include <cassert>
           #include <cstdint>
+          #include <filesystem>
           #include <span>
           #include <string>
+          #include <system_error>
           #include <vector>
 
           struct Inner {
@@ -160,6 +162,17 @@ jobs:
             assert(written.has_value() && *written == expected);
             assert(!iguana::to_string(src).empty());
             assert(iguana::to_string(static_cast<const Payload*>(nullptr)) == "nullptr");
+
+            std::error_code fs_ec{};
+            const auto tmp_dir = std::filesystem::temp_directory_path(fs_ec);
+            if (!fs_ec) {
+              const auto file_path = tmp_dir / "iguana_ci_noexcept_check.json";
+              auto wres = iguana::to_file_json(src, file_path);
+              assert(wres.has_value());
+              auto file_back = iguana::from_file_json<Payload>(file_path);
+              std::filesystem::remove(file_path, fs_ec);
+              assert(file_back.has_value() && *file_back == src);
+            }
             return 0;
           }
           EOF
