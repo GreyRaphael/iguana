@@ -187,7 +187,179 @@ validate_pb_utf8_cold(std::string_view sv, size_t off) noexcept {
   return {};
 }
 
+template <typename Container, typename Elem>
+IGUANA_FORCE_INLINE void insert_pb_elem(Container& c, Elem&& elem) {
+  if constexpr (sequence_container<Container>) {
+    c.push_back(std::forward<Elem>(elem));
+  }
+  else {
+    c.insert(std::forward<Elem>(elem));
+  }
+}
+
 template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
+[[nodiscard]] expected<void, error> read_pb_field(
+    codec::binary_cursor& cur, wire_type wt, uint32_t field_no, T& val,
+    const read_options& opts, uint32_t depth);
+
+template <encoding_mode Mode, bool ValidateUtf8, typename T>
+[[nodiscard]] expected<void, error> read_pb_fixed_array(
+    codec::binary_cursor& cur, wire_type wt, uint32_t field_no, T& val,
+    const read_options& opts, uint32_t depth, size_t& arr_pos) {
+  using U = std::remove_cvref_t<T>;
+  using elem_t = typename U::value_type;
+  constexpr size_t N = std::tuple_size_v<U>;
+
+  if constexpr (is_packed_eligible<elem_t>()) {
+    constexpr wire_type elem_wt = scalar_wire_type<elem_t, Mode>();
+    if (wt == wire_type::length_delimited) {
+      const std::byte* p = cur.cur();
+      const std::byte* err_pos = p;
+      size_t sub_len = 0;
+      errc err{};
+      if (!try_decode_length(p, cur.end(), sub_len, err, err_pos)) [[unlikely]] {
+        cur.restore(p);
+        return make_error(err, static_cast<size_t>(err_pos - cur.begin()),
+                          "invalid packed field length");
+      }
+      const std::byte* sub_p = p;
+      const std::byte* const sub_end = p + sub_len;
+      cur.restore(sub_end);
+
+      if constexpr (elem_wt == wire_type::fixed32 ||
+                    elem_wt == wire_type::fixed64) {
+        constexpr size_t elem_sz =
+            (elem_wt == wire_type::fixed32) ? 4u : 8u;
+        if (sub_len % elem_sz != 0) [[unlikely]] {
+          return make_error(
+              errc::invalid_packed_length,
+              static_cast<size_t>(sub_p - cur.begin()),
+              elem_sz == 4u ? "invalid packed fixed32 byte length"
+                            : "invalid packed fixed64 byte length");
+        }
+        const size_t count = sub_len / elem_sz;
+        if (count > N - arr_pos) [[unlikely]] {
+          return make_error(errc::type_mismatch,
+                            static_cast<size_t>(sub_p - cur.begin()),
+                            "protobuf packed elements exceed std::array size");
+        }
+        constexpr size_t bulk_sz = fixed_read_elem_wire_size<elem_t, Mode>();
+        if constexpr (bulk_sz > 0 &&
+                      std::endian::native == std::endian::little &&
+                      sizeof(elem_t) == bulk_sz &&
+                      std::is_trivially_copyable_v<elem_t>) {
+          if (sub_len > 0) {
+            std::memcpy(val.data() + arr_pos, sub_p, sub_len);
+          }
+          arr_pos += count;
+          return {};
+        }
+        else {
+          while (sub_p < sub_end) {
+            elem_t elem{};
+            if (!try_read_scalar_payload<Mode>(sub_p, sub_end, elem, err))
+                [[unlikely]] {
+              return make_error(err, static_cast<size_t>(sub_p - cur.begin()),
+                                "failed to decode packed fixed element");
+            }
+            val[arr_pos++] = std::move(elem);
+          }
+          return {};
+        }
+      }
+      else {
+        while (sub_p < sub_end) {
+          if (arr_pos >= N) [[unlikely]] {
+            return make_error(errc::type_mismatch,
+                              static_cast<size_t>(sub_p - cur.begin()),
+                              "protobuf packed elements exceed std::array size");
+          }
+          elem_t elem{};
+          if (!try_read_scalar_payload<Mode>(sub_p, sub_end, elem, err))
+              [[unlikely]] {
+            return make_error(err, static_cast<size_t>(sub_p - cur.begin()),
+                              "failed to decode packed varint element");
+          }
+          val[arr_pos++] = std::move(elem);
+        }
+        return {};
+      }
+    }
+    if (wt == elem_wt) {
+      if (arr_pos >= N) [[unlikely]] {
+        return cur.make_err(errc::type_mismatch,
+                            "protobuf repeated scalar exceeds std::array size");
+      }
+      const std::byte* p = cur.cur();
+      elem_t elem{};
+      errc err{};
+      if (!try_read_scalar_payload<Mode>(p, cur.end(), elem, err))
+          [[unlikely]] {
+        cur.restore(p);
+        return cur.make_err(err, "failed to decode repeated scalar element");
+      }
+      cur.restore(p);
+      val[arr_pos++] = std::move(elem);
+      return {};
+    }
+    return cur.make_err(errc::wire_type_mismatch,
+                        "wire type mismatch for repeated scalar field");
+  }
+  else {
+    if (wt != wire_type::length_delimited) [[unlikely]] {
+      return cur.make_err(
+          errc::wire_type_mismatch,
+          "expected length_delimited wire type for repeated field");
+    }
+    if (arr_pos >= N) [[unlikely]] {
+      return cur.make_err(errc::type_mismatch,
+                          "protobuf repeated elements exceed std::array size");
+    }
+    elem_t elem{};
+    auto r = read_pb_field<Mode, ValidateUtf8>(cur, wt, field_no, elem, opts,
+                                               depth);
+    if (!r) return r;
+    val[arr_pos++] = std::move(elem);
+    return {};
+  }
+}
+
+template <encoding_mode Mode, bool ValidateUtf8, typename T>
+[[nodiscard]] expected<void, error> read_pb_fixed_array_wrapper(
+    codec::binary_cursor& cur, wire_type wt, uint32_t field_no, T& val,
+    const read_options& opts, uint32_t depth, size_t& arr_pos) {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (optional_type<U>) {
+    if (!val.has_value()) {
+      val.emplace();
+      arr_pos = 0;
+    }
+    return read_pb_fixed_array_wrapper<Mode, ValidateUtf8>(
+        cur, wt, field_no, *val, opts, depth, arr_pos);
+  }
+  else if constexpr (unique_ptr_type<U>) {
+    if (!val) {
+      val = std::make_unique<typename U::element_type>();
+      arr_pos = 0;
+    }
+    return read_pb_fixed_array_wrapper<Mode, ValidateUtf8>(
+        cur, wt, field_no, *val, opts, depth, arr_pos);
+  }
+  else if constexpr (shared_ptr_type<U>) {
+    if (!val) {
+      val = std::make_shared<typename U::element_type>();
+      arr_pos = 0;
+    }
+    return read_pb_fixed_array_wrapper<Mode, ValidateUtf8>(
+        cur, wt, field_no, *val, opts, depth, arr_pos);
+  }
+  else {
+    return read_pb_fixed_array<Mode, ValidateUtf8>(cur, wt, field_no, val, opts,
+                                                   depth, arr_pos);
+  }
+}
+
+template <encoding_mode Mode, bool ValidateUtf8, typename T>
 [[nodiscard]] expected<void, error> read_pb_field(
     codec::binary_cursor& cur, wire_type wt, uint32_t field_no, T& val,
     const read_options& opts, uint32_t depth) {
@@ -316,7 +488,7 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
     return read_pb_field<Mode, ValidateUtf8>(cur, wt, field_no, *val, opts,
                                              depth);
   }
-  else if constexpr (sequence_container<U>) {
+  else if constexpr (sequence_container<U> || set_container<U>) {
     using elem_t = typename U::value_type;
     if constexpr (is_packed_eligible<elem_t>()) {
       constexpr wire_type elem_wt = scalar_wire_type<elem_t, Mode>();
@@ -361,7 +533,7 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
             return {};
           }
           else {
-            if constexpr (requires { val.reserve(size_t{}); }) {
+            if constexpr (requires { val.reserve(size_t{}); val.capacity(); }) {
               grow_reserve_for(val, count);
             }
             while (sub_p < sub_end) {
@@ -372,13 +544,13 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
                                   static_cast<size_t>(sub_p - cur.begin()),
                                   "failed to decode packed fixed element");
               }
-              val.push_back(std::move(elem));
+              insert_pb_elem(val, std::move(elem));
             }
             return {};
           }
         }
         else {
-          if constexpr (requires { val.reserve(size_t{}); }) {
+          if constexpr (requires { val.reserve(size_t{}); val.capacity(); }) {
             size_t count = 0;
             for (size_t i = 0; i < sub_len; ++i) {
               count += static_cast<size_t>(
@@ -393,7 +565,7 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
               return make_error(err, static_cast<size_t>(sub_p - cur.begin()),
                                 "failed to decode packed varint element");
             }
-            val.push_back(std::move(elem));
+            insert_pb_elem(val, std::move(elem));
           }
           return {};
         }
@@ -408,7 +580,7 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
           return cur.make_err(err, "failed to decode repeated scalar element");
         }
         cur.restore(p);
-        val.push_back(std::move(elem));
+        insert_pb_elem(val, std::move(elem));
         return {};
       }
       return cur.make_err(errc::wire_type_mismatch,
@@ -424,11 +596,20 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
       auto r = read_pb_field<Mode, ValidateUtf8>(cur, wt, field_no, elem, opts,
                                                  depth);
       if (!r) return r;
-      val.push_back(std::move(elem));
+      insert_pb_elem(val, std::move(elem));
       return {};
     }
   }
+  else if constexpr (std_array_type<U>) {
+    size_t local_pos = 0;
+    return read_pb_fixed_array<Mode, ValidateUtf8>(cur, wt, field_no, val, opts,
+                                                   depth, local_pos);
+  }
   else if constexpr (map_container<U>) {
+    using key_t = typename U::key_type;
+    using mapped_t = typename U::mapped_type;
+    static_assert(pb_valid_map_key<key_t>,
+                  "protobuf map key must be integral, bool, or string");
     if (wt != wire_type::length_delimited) [[unlikely]] {
       return cur.make_err(errc::wire_type_mismatch,
                           "expected length_delimited wire type for map entry");
@@ -439,10 +620,9 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
     if (!sub_res) return unexpected<error>(sub_res.error());
     auto& sub = *sub_res;
 
-    using key_t = typename U::key_type;
-    using mapped_t = typename U::mapped_type;
     key_t k{};
     mapped_t v{};
+    [[maybe_unused]] size_t mapped_arr_pos = 0;
 
     while (!sub.eof()) {
       auto tag_res = decode_tag(sub);
@@ -455,9 +635,16 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
       }
       else if (tag_res->field_number == 2 &&
                tag_res->type == scalar_wire_type<mapped_t, Mode>()) {
-        auto r = read_pb_field<Mode, ValidateUtf8>(sub, tag_res->type, 2, v,
-                                                   opts, depth + 1);
-        if (!r) return r;
+        if constexpr (contains_fixed_array<mapped_t>()) {
+          auto r = read_pb_fixed_array_wrapper<Mode, ValidateUtf8>(
+              sub, tag_res->type, 2, v, opts, depth + 1, mapped_arr_pos);
+          if (!r) return r;
+        }
+        else {
+          auto r = read_pb_field<Mode, ValidateUtf8>(sub, tag_res->type, 2, v,
+                                                     opts, depth + 1);
+          if (!r) return r;
+        }
       }
       else {
         auto sk = skip_unknown_field(sub, tag_res->type, tag_res->field_number,
@@ -495,7 +682,8 @@ template <encoding_mode Mode, bool ValidateUtf8 = false, typename T>
 template <typename T, size_t EntryIdx, bool ValidateUtf8 = false>
 [[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> invoke_pb_entry(
     T& msg, codec::binary_cursor& cur, wire_type wt, uint32_t field_no,
-    const read_options& opts, uint32_t depth) {
+    const read_options& opts, uint32_t depth,
+    size_t* arr_pos_base = nullptr) {
   using Meta = pb_meta<T>;
   constexpr pb_entry_desc desc = Meta::entries[EntryIdx];
   auto& field = refl::meta<T>::template get<desc.refl_index>(msg);
@@ -505,23 +693,48 @@ template <typename T, size_t EntryIdx, bool ValidateUtf8 = false>
     using AltT = std::variant_alternative_t<desc.alt_index, FT>;
     if (field.index() != desc.alt_index) {
       field.template emplace<desc.alt_index>();
+      if constexpr (contains_fixed_array<AltT>()) {
+        arr_pos_base[EntryIdx] = 0;
+      }
     }
     else if constexpr (!refl::reflectable<AltT>) {
-      field.template emplace<desc.alt_index>();
+      if constexpr (!contains_fixed_array<AltT>()) {
+        field.template emplace<desc.alt_index>();
+      }
     }
-    return read_pb_field<desc.mode, ValidateUtf8>(
-        cur, wt, field_no, std::get<desc.alt_index>(field), opts, depth);
+    auto& target = std::get<desc.alt_index>(field);
+    if constexpr (contains_fixed_array<AltT>()) {
+      return read_pb_fixed_array_wrapper<desc.mode, ValidateUtf8>(
+          cur, wt, field_no, target, opts, depth, arr_pos_base[EntryIdx]);
+    }
+    else {
+      return read_pb_field<desc.mode, ValidateUtf8>(cur, wt, field_no, target,
+                                                    opts, depth);
+    }
+  }
+  else if constexpr (contains_fixed_array<FT>()) {
+    return read_pb_fixed_array_wrapper<desc.mode, ValidateUtf8>(
+        cur, wt, field_no, field, opts, depth, arr_pos_base[EntryIdx]);
   }
   else {
+    (void)arr_pos_base;
     return read_pb_field<desc.mode, ValidateUtf8>(cur, wt, field_no, field,
                                                   opts, depth);
   }
 }
 
+template <typename T, size_t EntryIdx, bool ValidateUtf8>
+[[nodiscard]] expected<void, error> invoke_pb_entry_table(
+    T& msg, codec::binary_cursor& cur, wire_type wt, uint32_t field_no,
+    const read_options& opts, uint32_t depth, size_t* arr_pos_base) {
+  return invoke_pb_entry<T, EntryIdx, ValidateUtf8>(msg, cur, wt, field_no,
+                                                    opts, depth, arr_pos_base);
+}
+
 template <typename U, size_t Base, size_t Count, bool ValidateUtf8 = false>
 [[nodiscard]] IGUANA_FORCE_INLINE expected<void, error> dispatch_pb_switch(
     size_t idx, U& msg, codec::binary_cursor& cur, wire_type wt, uint32_t fn,
-    const read_options& opts, uint32_t depth) {
+    const read_options& opts, uint32_t depth, size_t* arr_pos_base = nullptr) {
   if constexpr (Count == 0) {
     (void)idx;
     (void)msg;
@@ -529,54 +742,55 @@ template <typename U, size_t Base, size_t Count, bool ValidateUtf8 = false>
     (void)fn;
     (void)opts;
     (void)depth;
+    (void)arr_pos_base;
     return cur.make_err(errc::invalid_field_number,
                         "invalid protobuf field dispatch index");
   }
   else if constexpr (Count <= 8) {
     switch (idx - Base) {
       case 0:
-        return invoke_pb_entry<U, Base + 0, ValidateUtf8>(msg, cur, wt, fn,
-                                                          opts, depth);
+        return invoke_pb_entry<U, Base + 0, ValidateUtf8>(
+            msg, cur, wt, fn, opts, depth, arr_pos_base);
       case 1:
         if constexpr (Count > 1) {
-          return invoke_pb_entry<U, Base + 1, ValidateUtf8>(msg, cur, wt, fn,
-                                                            opts, depth);
+          return invoke_pb_entry<U, Base + 1, ValidateUtf8>(
+              msg, cur, wt, fn, opts, depth, arr_pos_base);
         }
         break;
       case 2:
         if constexpr (Count > 2) {
-          return invoke_pb_entry<U, Base + 2, ValidateUtf8>(msg, cur, wt, fn,
-                                                            opts, depth);
+          return invoke_pb_entry<U, Base + 2, ValidateUtf8>(
+              msg, cur, wt, fn, opts, depth, arr_pos_base);
         }
         break;
       case 3:
         if constexpr (Count > 3) {
-          return invoke_pb_entry<U, Base + 3, ValidateUtf8>(msg, cur, wt, fn,
-                                                            opts, depth);
+          return invoke_pb_entry<U, Base + 3, ValidateUtf8>(
+              msg, cur, wt, fn, opts, depth, arr_pos_base);
         }
         break;
       case 4:
         if constexpr (Count > 4) {
-          return invoke_pb_entry<U, Base + 4, ValidateUtf8>(msg, cur, wt, fn,
-                                                            opts, depth);
+          return invoke_pb_entry<U, Base + 4, ValidateUtf8>(
+              msg, cur, wt, fn, opts, depth, arr_pos_base);
         }
         break;
       case 5:
         if constexpr (Count > 5) {
-          return invoke_pb_entry<U, Base + 5, ValidateUtf8>(msg, cur, wt, fn,
-                                                            opts, depth);
+          return invoke_pb_entry<U, Base + 5, ValidateUtf8>(
+              msg, cur, wt, fn, opts, depth, arr_pos_base);
         }
         break;
       case 6:
         if constexpr (Count > 6) {
-          return invoke_pb_entry<U, Base + 6, ValidateUtf8>(msg, cur, wt, fn,
-                                                            opts, depth);
+          return invoke_pb_entry<U, Base + 6, ValidateUtf8>(
+              msg, cur, wt, fn, opts, depth, arr_pos_base);
         }
         break;
       case 7:
         if constexpr (Count > 7) {
-          return invoke_pb_entry<U, Base + 7, ValidateUtf8>(msg, cur, wt, fn,
-                                                            opts, depth);
+          return invoke_pb_entry<U, Base + 7, ValidateUtf8>(
+              msg, cur, wt, fn, opts, depth, arr_pos_base);
         }
         break;
       default:
@@ -588,11 +802,11 @@ template <typename U, size_t Base, size_t Count, bool ValidateUtf8 = false>
   else {
     constexpr size_t Mid = Count / 2;
     if (idx < Base + Mid) {
-      return dispatch_pb_switch<U, Base, Mid, ValidateUtf8>(idx, msg, cur, wt,
-                                                            fn, opts, depth);
+      return dispatch_pb_switch<U, Base, Mid, ValidateUtf8>(
+          idx, msg, cur, wt, fn, opts, depth, arr_pos_base);
     }
     return dispatch_pb_switch<U, Base + Mid, Count - Mid, ValidateUtf8>(
-        idx, msg, cur, wt, fn, opts, depth);
+        idx, msg, cur, wt, fn, opts, depth, arr_pos_base);
   }
 }
 
@@ -607,6 +821,12 @@ template <bool ValidateUtf8, typename T>
   }
   using U = std::remove_cvref_t<T>;
   using Meta = pb_meta<U>;
+
+  struct empty_arr_pos {};
+  [[maybe_unused]] std::conditional_t<
+      Meta::has_fixed_array, std::array<size_t, Meta::wire_count>,
+      empty_arr_pos>
+      arr_pos{};
 
   size_t hint_idx = 0;
   const std::byte* p = cur.cur();
@@ -663,9 +883,13 @@ template <bool ValidateUtf8, typename T>
       }
 
       hint_idx = *found_idx + 1;
+      size_t* arr_ptr = nullptr;
+      if constexpr (Meta::has_fixed_array) {
+        arr_ptr = arr_pos.data();
+      }
       if constexpr (Meta::wire_count <= 32) {
         auto res = dispatch_pb_switch<U, 0, Meta::wire_count, ValidateUtf8>(
-            *found_idx, msg, cur, wt, fn, opts, depth);
+            *found_idx, msg, cur, wt, fn, opts, depth, arr_ptr);
         if (!res) [[unlikely]] {
           return res;
         }
@@ -673,14 +897,15 @@ template <bool ValidateUtf8, typename T>
       else {
         using handler_t = expected<void, error> (*)(
             U&, codec::binary_cursor&, wire_type, uint32_t, const read_options&,
-            uint32_t);
+            uint32_t, size_t*);
         constexpr auto dispatch_table =
             []<size_t... Is>(std::index_sequence<Is...>) {
               return std::array<handler_t, Meta::wire_count>{
-                  &invoke_pb_entry<U, Is, ValidateUtf8>...};
+                  &invoke_pb_entry_table<U, Is, ValidateUtf8>...};
             }(std::make_index_sequence<Meta::wire_count>{});
 
-        auto res = dispatch_table[*found_idx](msg, cur, wt, fn, opts, depth);
+        auto res =
+            dispatch_table[*found_idx](msg, cur, wt, fn, opts, depth, arr_ptr);
         if (!res) [[unlikely]] {
           return res;
         }

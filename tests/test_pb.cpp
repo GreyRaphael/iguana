@@ -7,10 +7,12 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
@@ -758,4 +760,84 @@ TEST_CASE("pb configurable UTF-8 validation, iguana::binary, and max_message_siz
       *w_ok, {.max_message_size = w_ok->size() - 1});
   REQUIRE(!r_too_big.has_value());
   CHECK(r_too_big.error().code == errc::buffer_overflow);
+}
+
+TEST_CASE("pb std::set, std::array<T, N>, and map key constraints") {
+  static_assert(pb::detail::pb_valid_map_key<int32_t>);
+  static_assert(pb::detail::pb_valid_map_key<int64_t>);
+  static_assert(pb::detail::pb_valid_map_key<uint32_t>);
+  static_assert(pb::detail::pb_valid_map_key<uint64_t>);
+  static_assert(pb::detail::pb_valid_map_key<bool>);
+  static_assert(pb::detail::pb_valid_map_key<std::string>);
+  static_assert(pb::detail::pb_valid_map_key<pb::sint32>);
+  static_assert(pb::detail::pb_valid_map_key<pb::fixed64>);
+  static_assert(!pb::detail::pb_valid_map_key<float>);
+  static_assert(!pb::detail::pb_valid_map_key<double>);
+  static_assert(!pb::detail::pb_valid_map_key<pb_test::status>);
+  static_assert(!pb::detail::pb_valid_map_key<pb_test::sub_msg>);
+  static_assert(!pb::detail::pb_valid_map_key<std::vector<std::byte>>);
+
+  struct container_bundle {
+    std::set<int32_t> int_set;
+    std::set<std::string> str_set;
+    std::unordered_set<int64_t> u_set;
+    std::array<int32_t, 4> arr_varint;
+    std::array<pb::fixed32, 3> arr_fixed;
+    std::array<std::string, 3> arr_str;
+    std::array<pb_test::sub_msg, 2> arr_sub;
+    std::optional<std::array<int32_t, 2>> opt_arr;
+    bool operator==(const container_bundle&) const = default;
+  };
+
+  container_bundle src{
+      {10, 20, 30},
+      {"alpha", "beta"},
+      {100, 200},
+      {1, -2, 300, 4},
+      {pb::fixed32{11u}, pb::fixed32{22u}, pb::fixed32{33u}},
+      {"one", "two", "three"},
+      {pb_test::sub_msg{7, "s1"}, pb_test::sub_msg{8, "s2"}},
+      std::array<int32_t, 2>{9, 10},
+  };
+
+  auto wire = to_pb(src);
+  REQUIRE(wire.has_value());
+  CHECK(wire->size() == pb_size(src));
+
+  auto back = from_pb<container_bundle>(*wire);
+  REQUIRE(back.has_value());
+  CHECK(*back == src);
+
+  // Unpacked wire decoding into std::set and std::array
+  struct single_set_arr {
+    std::set<int32_t> s;
+    std::array<int32_t, 3> a;
+  };
+  // Field 1 varint 5, 10; Field 2 varint 1, 2, 3 (unpacked)
+  auto unpacked = bytes_of({0x08, 0x05, 0x08, 0x0A, 0x10, 0x01, 0x10, 0x02, 0x10, 0x03});
+  auto dec_unpacked = from_pb<single_set_arr>(unpacked);
+  REQUIRE(dec_unpacked.has_value());
+  CHECK(dec_unpacked->s == std::set<int32_t>{5, 10});
+  CHECK(dec_unpacked->a == std::array<int32_t, 3>{1, 2, 3});
+
+  // Overflowing std::array returns type_mismatch
+  struct two_arr {
+    std::array<int32_t, 2> a;
+  };
+  auto overflow_wire = bytes_of({0x0A, 0x03, 0x01, 0x02, 0x03});
+  auto dec_overflow = from_pb<two_arr>(overflow_wire);
+  REQUIRE(!dec_overflow.has_value());
+  CHECK(dec_overflow.error().code == errc::type_mismatch);
+
+  struct two_fixed_arr {
+    std::array<pb::fixed32, 2> a;
+  };
+  struct three_fixed_msg {
+    std::array<pb::fixed32, 3> a;
+  };
+  auto w3 = to_pb(three_fixed_msg{{pb::fixed32{1}, pb::fixed32{2}, pb::fixed32{3}}});
+  REQUIRE(w3.has_value());
+  auto dec_fixed_overflow = from_pb<two_fixed_arr>(*w3);
+  REQUIRE(!dec_fixed_overflow.has_value());
+  CHECK(dec_fixed_overflow.error().code == errc::type_mismatch);
 }

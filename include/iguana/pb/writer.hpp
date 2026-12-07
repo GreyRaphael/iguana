@@ -361,10 +361,15 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
     return measure_pb_field<Mode, false, ValidateUtf8>(field_no, *val, sizes,
                                                        err_out);
   }
-  else if constexpr (sequence_container<U>) {
+  else if constexpr (pb_repeated_container<U>) {
     using elem_t = typename U::value_type;
     if constexpr (is_packed_eligible<elem_t>()) {
-      if (val.empty()) {
+      if constexpr (std_array_type<U>) {
+        if constexpr (std::tuple_size_v<U> == 0) {
+          return 0;
+        }
+      }
+      else if (val.empty()) {
         return 0;
       }
       constexpr size_t fixed_sz = fixed_elem_wire_size<elem_t, Mode>();
@@ -406,6 +411,8 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
     }
   }
   else if constexpr (map_container<U>) {
+    static_assert(pb_valid_map_key<typename U::key_type>,
+                  "protobuf map key must be integral, bool, or string");
     size_t total = 0;
     for (const auto& [k, v] : val) {
       const size_t slot = sizes.size();
@@ -517,10 +524,15 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
     write_pb_field<Mode, false, StaticTag>(field_no, *val, sizes, size_idx,
                                            writer);
   }
-  else if constexpr (sequence_container<U>) {
+  else if constexpr (pb_repeated_container<U>) {
     using elem_t = typename U::value_type;
     if constexpr (is_packed_eligible<elem_t>()) {
-      if (val.empty()) {
+      if constexpr (std_array_type<U>) {
+        if constexpr (std::tuple_size_v<U> == 0) {
+          return;
+        }
+      }
+      else if (val.empty()) {
         return;
       }
       constexpr size_t fixed_sz = fixed_elem_wire_size<elem_t, Mode>();

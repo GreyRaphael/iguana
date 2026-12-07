@@ -173,8 +173,54 @@ struct pb_leaf_type<C> {
   using type = typename pb_leaf_type<typename C::value_type>::type;
 };
 
+template <set_container C>
+struct pb_leaf_type<C> {
+  using type = typename pb_leaf_type<typename C::value_type>::type;
+};
+
+template <typename T, size_t N>
+  requires (!std::same_as<std::remove_cv_t<T>, std::byte>)
+struct pb_leaf_type<std::array<T, N>> {
+  using type = typename pb_leaf_type<T>::type;
+};
+
 template <typename T>
 using pb_leaf_type_t = typename pb_leaf_type<std::remove_cvref_t<T>>::type;
+
+template <typename K>
+concept pb_valid_map_key =
+    integral_type<K> || bool_type<K> || is_pb_wrapper_v<K> || string_like<K>;
+
+template <typename T>
+concept pb_repeated_container =
+    sequence_container<T> || set_container<T> ||
+    (std_array_type<T> && !pb_bytes_type<T>);
+
+template <typename T>
+[[nodiscard]] consteval bool contains_fixed_array() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (pb_bytes_type<U>) {
+    return false;
+  }
+  else if constexpr (std_array_type<U>) {
+    return true;
+  }
+  else if constexpr (optional_type<U>) {
+    return contains_fixed_array<typename U::value_type>();
+  }
+  else if constexpr (smart_ptr_type<U>) {
+    return contains_fixed_array<typename U::element_type>();
+  }
+  else if constexpr (variant_type<U>) {
+    return []<size_t... As>(std::index_sequence<As...>) {
+      return (contains_fixed_array<std::variant_alternative_t<As, U>>() ||
+              ...);
+    }(std::make_index_sequence<std::variant_size_v<U>>{});
+  }
+  else {
+    return false;
+  }
+}
 
 template <typename T>
 [[nodiscard]] consteval size_t variant_alt_count() noexcept {
@@ -235,7 +281,7 @@ template <typename ScalarT, encoding_mode Mode>
   else if constexpr (string_like<U> || pb_bytes_type<U> ||
                      Mode == encoding_mode::bytes ||
                      refl::reflectable<U> || sequence_container<U> ||
-                     std_array_type<U> || map_container<U>) {
+                     set_container<U> || std_array_type<U> || map_container<U>) {
     return wire_type::length_delimited;
   }
   else if constexpr (optional_type<U>) {
@@ -479,7 +525,25 @@ struct pb_meta {
     return res;
   }
 
+  static consteval bool compute_has_fixed_array() noexcept {
+    bool found = false;
+    [&]<size_t... Is>(std::index_sequence<Is...>) {
+      (([&] {
+         if constexpr (!is_unknown_field_at<Is>()) {
+           using FT =
+               typename refl::meta<type>::template field_info<Is>::value_type;
+           if constexpr (contains_fixed_array<FT>()) {
+             found = true;
+           }
+         }
+       })(),
+       ...);
+    }(std::make_index_sequence<refl_count>{});
+    return found;
+  }
+
  public:
+  static constexpr bool has_fixed_array = compute_has_fixed_array();
   static constexpr std::array<pb_entry_desc, wire_count> entries =
       build_entries();
 
