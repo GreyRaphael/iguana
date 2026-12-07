@@ -62,6 +62,7 @@ if(IGUANA_BUILD_TESTS)
     iguana_add_test(test_msgpack tests/test_msgpack.cpp)
     iguana_add_test(test_cbor tests/test_cbor.cpp)
     iguana_add_test(test_string tests/test_string.cpp)
+    iguana_add_test(test_file tests/test_file.cpp)
 endif()
 
 if(IGUANA_BUILD_EXAMPLES)
