@@ -7,7 +7,14 @@ option(IGUANA_BUILD_EXAMPLES "Build iguana examples" ${IGUANA_IS_TOP_LEVEL})
 option(IGUANA_BUILD_BENCHMARKS "Build iguana benchmarks" OFF)
 option(IGUANA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
-add_subdirectory(third_party/refl)
+if(NOT TARGET refl::refl)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/refl/CMakeLists.txt")
+        message(FATAL_ERROR
+            "third_party/refl not found. Run 'git submodule update --init --recursive' "
+            "or provide target refl::refl before adding iguana.")
+    endif()
+    add_subdirectory(third_party/refl EXCLUDE_FROM_ALL)
+endif()
 
 add_library(iguana INTERFACE)
 add_library(iguana::iguana ALIAS iguana)
