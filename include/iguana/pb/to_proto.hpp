@@ -142,7 +142,7 @@ template <typename T, encoding_mode Mode>
     return Mode == encoding_mode::bytes ? "bytes" : "string";
   }
   else if constexpr (refl::reflectable<U>) {
-    return std::string(short_type_name(refl::type_name<U>()));
+    return std::string(refl::meta<U>::struct_name());
   }
   else {
     return "bytes";
@@ -277,6 +277,15 @@ template <typename U>
 inline void collect_proto_message_deps(proto_emit_state& st);
 
 template <typename T>
+inline void collect_proto_type(proto_emit_state& st);
+
+template <typename VariantT, size_t... As>
+inline void collect_proto_variant_deps(proto_emit_state& st,
+                                       std::index_sequence<As...>) {
+  (collect_proto_type<std::variant_alternative_t<As, VariantT>>(st), ...);
+}
+
+template <typename T>
 inline void collect_proto_type(proto_emit_state& st) {
   using U = std::remove_cvref_t<T>;
   if constexpr (optional_type<U>) {
@@ -286,9 +295,8 @@ inline void collect_proto_type(proto_emit_state& st) {
     collect_proto_type<typename U::element_type>(st);
   }
   else if constexpr (variant_type<U>) {
-    [&]<size_t... As>(std::index_sequence<As...>) {
-      (collect_proto_type<std::variant_alternative_t<As, U>>(st), ...);
-    }(std::make_index_sequence<std::variant_size_v<U>>{});
+    collect_proto_variant_deps<U>(
+        st, std::make_index_sequence<std::variant_size_v<U>>{});
   }
   else if constexpr (std::same_as<U, std::monostate> || has_pb_custom<U> ||
                      pb_bytes_type<U> || is_pb_wrapper_v<U> ||
@@ -309,7 +317,7 @@ inline void collect_proto_type(proto_emit_state& st) {
     }
     using Meta = pb_meta<U>;
     st.defs.append("\nmessage ");
-    st.defs.append(short_type_name(refl::type_name<U>()));
+    st.defs.append(refl::meta<U>::struct_name());
     st.defs.append(" {\n");
     append_proto_fields<U>(st.defs, std::make_index_sequence<Meta::refl_count>{});
     st.defs.append("}\n");
@@ -317,18 +325,24 @@ inline void collect_proto_type(proto_emit_state& st) {
   }
 }
 
+template <typename U, size_t FieldIdx>
+inline void collect_proto_field_dep(proto_emit_state& st) {
+  using FI = typename refl::meta<U>::template field_info<FieldIdx>;
+  if constexpr (!FI::template has_attr<unknown_fields_t>) {
+    collect_proto_type<typename FI::value_type>(st);
+  }
+}
+
+template <typename U, size_t... Is>
+inline void collect_proto_message_deps_impl(proto_emit_state& st,
+                                            std::index_sequence<Is...>) {
+  (collect_proto_field_dep<U, Is>(st), ...);
+}
+
 template <typename U>
 inline void collect_proto_message_deps(proto_emit_state& st) {
-  using Meta = pb_meta<U>;
-  [&]<size_t... Is>(std::index_sequence<Is...>) {
-    (([&] {
-       using FI = refl::meta<U>::template field_info<Is>;
-       if constexpr (!FI::template has_attr<unknown_fields_t>) {
-         collect_proto_type<typename FI::value_type>(st);
-       }
-     })(),
-     ...);
-  }(std::make_index_sequence<Meta::refl_count>{});
+  collect_proto_message_deps_impl<U>(
+      st, std::make_index_sequence<pb_meta<U>::refl_count>{});
 }
 
 }  // namespace detail
@@ -352,7 +366,7 @@ template <typename T>
 
   out.append("\nmessage ");
   if (message_name.empty()) {
-    out.append(detail::short_type_name(refl::type_name<U>()));
+    out.append(refl::meta<U>::struct_name());
   }
   else {
     out.append(message_name);
