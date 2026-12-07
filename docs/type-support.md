@@ -75,7 +75,7 @@
 | 枚举输出 | 字符串名或底层整数 | 字符串名或底层整数 | 字符串名或底层整数 | 字符串名或底层整数 | 字符串名或底层整数 | 始终为 varint 整数 | 字符串名或底层整数 | 枚举名，未命中回退 `Enum(val)` |
 | 空值 / `optional` | 写 `null` | 写 `null` | 写 `null` | 字段省略键；数组内空值报 `unsupported_type` | 字段默认省略键（可配 `key =`）；`key = ""` 保留空串 | 未出现字段保留默认 | 写 `nil` / `null` | 输出 `null` 或解引用值 |
 | 原生日期时间 | 需 `custom_codec` | 需 `custom_codec` | 需 `custom_codec` | 原生 `iguana::toml::{date,time,local_datetime,offset_datetime}` | 需 `custom_codec` | 需 `custom_codec` | 需 `custom_codec` | 可反射输出或 `custom_codec` |
-| 二进制负载（`std::byte` 范围 / `iguana::binary`） | `std::byte` 需先转码或用 `custom_codec` | 同左 | 同左 | 同左 | 同左 | 编码为 proto `bytes` | 编码为 `bin` / Major Type 2 | 输出 `<bin:N bytes ...>` 十六进制预览 |
+| 二进制负载（`std::byte` 范围 / `iguana::binary`） | `std::byte` 需先转码或用 `custom_codec` | 同左 | 同左 | 同左 | 同左 | 编码为 proto `bytes`（`iguana::binary` 与 `pb::bytes` 等价） | 编码为 `bin` / Major Type 2 | 输出 `<bin:N bytes ...>` 十六进制预览 |
 | 未支持类型处理 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错（数组内空值及非表根等报错） | 编译期 `static_assert` 报错（二维嵌套数组等报 `unsupported_type`） | 编译期 `static_assert` 报错 | 编译期 `static_assert` 报错 | 安全回退为 `<TypeName>` |
 
 ---
@@ -108,3 +108,15 @@ struct iguana::custom_codec<std::chrono::milliseconds, iguana::string::format> {
   }
 };
 ```
+
+---
+
+## 五、Protobuf (proto3) 扩展能力与规范约束
+
+1. **严格模式选项与上限保护**：`pb::write_options` / `pb::read_options` 支持 `validate_utf8 = true`（默认 `false` 兼容旧二进制字符串用法；标记 `pb::bytes` 或 `iguana::binary` 的字段豁免 UTF-8 校验），`pb::read_options::max_message_size` 默认为 2 GiB（`max_pb_message_size`）。
+2. **容器与 Map 键规则**：完整支持 `std::set` / `std::unordered_set` / 非字节 `std::array<T, N>`（标量 packed 写出，兼容 unpacked 读取）；`map` 键遵循 proto3 规范，仅允许整数（含 `pb::sint*` / `pb::fixed*`）、`bool` 与字符串类型（浮点、枚举、`bytes` 与结构体键在编译期拒绝）。
+3. **`pb::to_proto<T>()` 递归导出**：默认 `recursive = true`，自动去重并递归导出嵌套 `message`、枚举（支持 `refl::enum_config` 别名自动生成 `option allow_alias = true;`）与 `package`（通过 `pb::proto_options` 配置）。
+4. **`custom_codec<T, iguana::pb::format>` 自定义扩展**：支持自定义 `wire` 类型（默认 `wire_type::length_delimited`，可选 `varint`/`fixed32`/`fixed64`）、可选 `is_default(v)` 零值省略以及 `proto_type_name` 导出名。
+5. **可选独立扩展头文件（opt-in）**：
+   - `iguana/pb/wkt.hpp`：提供 `iguana::pb::wkt` 命名空间下的 `empty`、`timestamp`、`duration`、`any`、`field_mask` 与 9 种 `*Value` 包装类型（含 `std::chrono` 互转、`is_valid()` 校验与 `any::pack`/`unpack`）。
+   - `iguana/pb/delimited.hpp`：提供无异常、防超大帧头 OOM 的长度前缀帧接口 `to_pb_delimited` / `from_pb_delimited` 与 `std::istream`/`std::ostream` 流式帧接口 `write_pb_delimited` / `read_pb_delimited`。
