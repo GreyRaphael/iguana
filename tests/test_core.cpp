@@ -132,6 +132,10 @@ TEST_CASE("expected monadic operations and expected<void, E>") {
 }
 
 TEST_CASE("error describe line and col") {
+  static_assert(errc_name(errc::file_open_failed) == "file_open_failed");
+  static_assert(errc_name(errc::file_read_failed) == "file_read_failed");
+  static_assert(errc_name(errc::file_write_failed) == "file_write_failed");
+
   std::string_view input = "{\n  \"a\": 1,\n  \"b\": bad\n}";
   const size_t pos = input.find("bad");
   error e{errc::invalid_number, pos, "expected number"};

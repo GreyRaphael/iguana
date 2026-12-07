@@ -74,6 +74,11 @@ enum class errc : uint16_t {
   invalid_table_header,
   invalid_datetime,
   table_redefinition,
+
+  // File I/O errors
+  file_open_failed,
+  file_read_failed,
+  file_write_failed,
 };
 
 [[nodiscard]] constexpr std::string_view errc_name(errc code) noexcept {
@@ -180,6 +185,12 @@ enum class errc : uint16_t {
       return "invalid_datetime";
     case errc::table_redefinition:
       return "table_redefinition";
+    case errc::file_open_failed:
+      return "file_open_failed";
+    case errc::file_read_failed:
+      return "file_read_failed";
+    case errc::file_write_failed:
+      return "file_write_failed";
   }
   return "unknown_error";
 }
