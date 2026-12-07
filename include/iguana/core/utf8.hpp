@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #include "iguana/core/error.hpp"
 #include "iguana/core/expected.hpp"
@@ -126,6 +128,19 @@ namespace iguana::detail {
   size_t i = 0;
   const size_t n = sv.size();
   while (i < n) {
+    if (!std::is_constant_evaluated()) {
+      while (i + 8u <= n) {
+        uint64_t word = 0;
+        std::memcpy(&word, sv.data() + i, 8);
+        if ((word & 0x8080808080808080ULL) != 0) {
+          break;
+        }
+        i += 8u;
+      }
+      if (i >= n) {
+        break;
+      }
+    }
     const unsigned char b0 = static_cast<unsigned char>(sv[i]);
     if (b0 <= 0x7Fu) {
       ++i;

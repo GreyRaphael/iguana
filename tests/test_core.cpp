@@ -251,6 +251,23 @@ TEST_CASE("utf8 encoding, surrogate pairs, and validation") {
   CHECK(!detail::is_valid_utf8("\xFF\xFE"));
   CHECK(!detail::is_valid_utf8("\xED\xA0\x80"));  // surrogate in UTF-8
   CHECK(!detail::is_valid_utf8("\xF4\x90\x80\x80"));  // > U+10FFFF
+
+  // Constexpr + SWAR ASCII fast-path and unaligned non-ASCII / invalid tests
+  static_assert(detail::is_valid_utf8("pure ascii constexpr string"));
+  static_assert(!detail::is_valid_utf8("\xC0\xAF"));  // overlong 2-byte
+  const std::string long_ascii(65, 'a');
+  CHECK(detail::is_valid_utf8(long_ascii));
+  for (size_t pos = 0; pos < 17; ++pos) {
+    std::string valid_unaligned(32, 'x');
+    valid_unaligned.insert(pos, "\xE4\xB8\xAD");
+    CHECK(detail::is_valid_utf8(valid_unaligned));
+
+    std::string bad_unaligned(32, 'x');
+    bad_unaligned[pos] = '\x80';
+    CHECK(!detail::is_valid_utf8(bad_unaligned));
+  }
+  CHECK(!detail::is_valid_utf8("12345678\xE4\xB8"));  // truncated 3-byte
+  CHECK(!detail::is_valid_utf8("12345678\xF0\x9F\x98"));  // truncated 4-byte
 }
 
 TEST_CASE("static_string_map empty, small linear, and large hash") {
