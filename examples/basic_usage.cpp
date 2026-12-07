@@ -1,7 +1,9 @@
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "iguana/iguana.hpp"
@@ -156,6 +158,25 @@ int main() {
   if (!bad) {
     std::cout << "=== Expected Error ===\n"
               << bad.error().describe(bad_json) << '\n';
+  }
+
+  // Direct file serialization / deserialization roundtrip
+  std::error_code fs_ec{};
+  const auto temp_dir = std::filesystem::temp_directory_path(fs_ec);
+  if (!fs_ec) {
+    const auto json_path = temp_dir / "iguana_basic_usage_config.json";
+    auto file_roundtrip =
+        iguana::to_file_json(cfg, json_path, {.pretty = true})
+            .and_then([&json_path]() {
+              return iguana::from_file_json<ServerConfig>(json_path);
+            });
+    std::filesystem::remove(json_path, fs_ec);
+    if (!file_roundtrip) {
+      std::cerr << file_roundtrip.error().describe() << '\n';
+      return 1;
+    }
+    std::cout << "=== File JSON Roundtrip ===\nname=" << file_roundtrip->name
+              << ", port=" << file_roundtrip->port << "\n\n";
   }
 
   // Human-readable debug string (zero external dependencies)

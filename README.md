@@ -50,11 +50,22 @@ int main() {
   auto dbg_str = iguana::to_string(cfg);
 
   auto back = iguana::from_json<Config>(*json_str);
+  // 直接读写文件（原生支持 std::filesystem::path / 字符串路径）：
+  auto file_cfg =
+      iguana::to_file_json(cfg, "config.json", {.pretty = true})
+          .and_then([]() { return iguana::from_file_json<Config>("config.json"); });
+
   // 或者使用协议无关泛型接口与 monadic 链式调用：
   auto res = iguana::serialize<iguana::pb::format>(cfg)
                  .and_then([](const std::string& bin) {
                    return iguana::deserialize<iguana::pb::format, Config>(bin);
                  });
+  // 协议无关文件往返：
+  auto pb_file =
+      iguana::to_file<iguana::pb::format>(cfg, "config.pb")
+          .and_then([]() {
+            return iguana::from_file<iguana::pb::format, Config>("config.pb");
+          });
 }
 ```
 
@@ -72,7 +83,15 @@ int main() {
 | CBOR (RFC 8949) | `iguana/cbor.hpp` | `iguana::cbor` | `test_cbor` |
 | String | `iguana/string.hpp` | `iguana::string` | `test_string` |
 
-基础与反射测试：`test_core`、`test_reflect`。
+基础、反射与文件测试：`test_core`、`test_reflect`、`test_file`。
+
+### 文件直接读写接口（C++20）
+
+所有双向格式均提供 `iguana::to_file_{format}` 与 `iguana::from_file_{format}`（`json` / `json5` / `yaml` / `toml` / `ini` / `pb` / `msgpack` / `cbor`），`iguana::string` 提供只写调试接口 `iguana::to_file_string`，同时提供协议无关泛型接口 `iguana::to_file<Format>` 与 `iguana::from_file<Format>`：
+
+- **统一路径参数**：接受 `const std::filesystem::path&`（兼容 C 字符串、`std::string`、`std::string_view`、`std::u8string`、`std::filesystem::path`）。
+- **编译期安全约束**：`from_file_*` 要求目标类型为拥有所有权的类型，通过 C++20 Concept 在编译期拦截顶层 `std::string_view` / `std::span<const std::byte>`，避免悬垂视图。
+- **不破坏已有文件**：`to_file_*` 会先在内存中完成序列化，成功后再以二进制模式打开并截断目标文件写入；底层统一使用无异常 `std::error_code` 重载（兼容 `-fno-exceptions`）。
 
 各格式及 `iguana/string.hpp` 的详细 C++20+ 类型支持矩阵、边界情况与 `custom_codec` 扩展说明见 [docs/type-support.md](docs/type-support.md)。
 
