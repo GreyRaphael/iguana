@@ -2,26 +2,61 @@
 
 #include <charconv>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "iguana/core/concepts.hpp"
 #include "iguana/pb/schema.hpp"
+#include "refl/enum_reflect.hpp"
 #include "refl/meta.hpp"
 
 namespace iguana::pb {
 
+struct proto_options {
+  std::string_view package{};
+  bool recursive = true;
+};
+
 namespace detail {
 
-inline void append_u32(std::string& out, uint32_t v) {
-  char buf[16];
+template <typename Int>
+inline void append_int(std::string& out, Int v) {
+  char buf[32];
   auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
   (void)ec;
   out.append(buf, static_cast<size_t>(ptr - buf));
 }
+
+inline void append_u32(std::string& out, uint32_t v) {
+  append_int(out, v);
+}
+
+template <typename T>
+[[nodiscard]] inline const void* proto_type_token() noexcept {
+  static constexpr char tok = 0;
+  return &tok;
+}
+
+struct proto_emit_state {
+  std::vector<const void*> visited;
+  std::string defs;
+
+  [[nodiscard]] bool mark_visited(const void* tok) {
+    for (const void* p : visited) {
+      if (p == tok) {
+        return false;
+      }
+    }
+    visited.push_back(tok);
+    return true;
+  }
+};
 
 [[nodiscard]] inline std::string_view short_type_name(
     std::string_view full) noexcept {
@@ -147,11 +182,13 @@ inline void append_proto_field(std::string& out) {
       else if constexpr (pb_bytes_type<FT>) {
         out.append("bytes");
       }
-      else if constexpr (sequence_container<FT>) {
+      else if constexpr (pb_repeated_container<FT>) {
         out.append("repeated ");
         out.append(proto_scalar_type<typename FT::value_type, mode>());
       }
       else if constexpr (map_container<FT>) {
+        static_assert(pb_valid_map_key<typename FT::key_type>,
+                      "protobuf map key must be integral, bool, or string");
         out.append("map<");
         out.append(
             proto_scalar_type<typename FT::key_type, encoding_mode::normal>());
@@ -180,15 +217,121 @@ inline void append_proto_fields(std::string& out, std::index_sequence<Is...>) {
   (append_proto_field<U, Is>(out), ...);
 }
 
+template <typename E>
+inline void emit_proto_enum(proto_emit_state& st) {
+  using Enum = std::remove_cvref_t<E>;
+  if (!st.mark_visited(proto_type_token<Enum>())) {
+    return;
+  }
+  constexpr auto& entries = refl::enum_entries<Enum>();
+  using UT = std::underlying_type_t<Enum>;
+  using CastT = std::conditional_t<std::is_signed_v<UT>, int64_t, uint64_t>;
+
+  bool has_alias = false;
+  for (size_t i = 0; i < entries.size() && !has_alias; ++i) {
+    for (size_t j = i + 1; j < entries.size(); ++j) {
+      if (static_cast<CastT>(entries[i].value) ==
+          static_cast<CastT>(entries[j].value)) {
+        has_alias = true;
+        break;
+      }
+    }
+  }
+
+  st.defs.append("\nenum ");
+  st.defs.append(short_type_name(refl::type_name<Enum>()));
+  st.defs.append(" {\n");
+  if (has_alias) {
+    st.defs.append("  option allow_alias = true;\n");
+  }
+  for (const auto& entry : entries) {
+    st.defs.append("  ");
+    st.defs.append(entry.name);
+    st.defs.append(" = ");
+    append_int(st.defs, static_cast<CastT>(entry.value));
+    st.defs.append(";\n");
+  }
+  st.defs.append("}\n");
+}
+
+template <typename U>
+inline void collect_proto_message_deps(proto_emit_state& st);
+
+template <typename T>
+inline void collect_proto_type(proto_emit_state& st) {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (optional_type<U>) {
+    collect_proto_type<typename U::value_type>(st);
+  }
+  else if constexpr (smart_ptr_type<U>) {
+    collect_proto_type<typename U::element_type>(st);
+  }
+  else if constexpr (variant_type<U>) {
+    [&]<size_t... As>(std::index_sequence<As...>) {
+      (collect_proto_type<std::variant_alternative_t<As, U>>(st), ...);
+    }(std::make_index_sequence<std::variant_size_v<U>>{});
+  }
+  else if constexpr (std::same_as<U, std::monostate> || pb_bytes_type<U> ||
+                     is_pb_wrapper_v<U> || arithmetic_type<U> ||
+                     bool_type<U> || string_like<U>) {
+  }
+  else if constexpr (pb_repeated_container<U>) {
+    collect_proto_type<typename U::value_type>(st);
+  }
+  else if constexpr (map_container<U>) {
+    collect_proto_type<typename U::mapped_type>(st);
+  }
+  else if constexpr (enum_type<U> && !std::same_as<U, std::byte>) {
+    emit_proto_enum<U>(st);
+  }
+  else if constexpr (refl::reflectable<U>) {
+    if (!st.mark_visited(proto_type_token<U>())) {
+      return;
+    }
+    using Meta = pb_meta<U>;
+    st.defs.append("\nmessage ");
+    st.defs.append(short_type_name(refl::type_name<U>()));
+    st.defs.append(" {\n");
+    append_proto_fields<U>(st.defs, std::make_index_sequence<Meta::refl_count>{});
+    st.defs.append("}\n");
+    collect_proto_message_deps<U>(st);
+  }
+}
+
+template <typename U>
+inline void collect_proto_message_deps(proto_emit_state& st) {
+  using Meta = pb_meta<U>;
+  [&]<size_t... Is>(std::index_sequence<Is...>) {
+    (([&] {
+       using FI = refl::meta<U>::template field_info<Is>;
+       if constexpr (!FI::template has_attr<unknown_fields_t>) {
+         collect_proto_type<typename FI::value_type>(st);
+       }
+     })(),
+     ...);
+  }(std::make_index_sequence<Meta::refl_count>{});
+}
+
 }  // namespace detail
 
 template <typename T>
   requires refl::reflectable<T>
-[[nodiscard]] inline std::string to_proto(std::string_view message_name = {}) {
+[[nodiscard]] inline std::string to_proto(std::string_view message_name = {},
+                                          const proto_options& opts = {}) {
   using U = std::remove_cvref_t<T>;
   using Meta = detail::pb_meta<U>;
 
-  std::string out = "syntax = \"proto3\";\n\nmessage ";
+  std::string out = "syntax = \"proto3\";\n";
+  if (!opts.package.empty()) {
+    out.append("\npackage ");
+    out.append(opts.package);
+    out.append(";\n");
+  }
+
+  detail::proto_emit_state st;
+  (void)st.mark_visited(detail::proto_type_token<U>());
+
+  out.append("\nmessage ");
   if (message_name.empty()) {
     out.append(detail::short_type_name(refl::type_name<U>()));
   }
@@ -201,6 +344,11 @@ template <typename T>
       out, std::make_index_sequence<Meta::refl_count>{});
 
   out.append("}\n");
+
+  if (opts.recursive) {
+    detail::collect_proto_message_deps<U>(st);
+    out.append(st.defs);
+  }
   return out;
 }
 

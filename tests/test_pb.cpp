@@ -24,6 +24,12 @@
 namespace pb_test {
 
 enum class status : int32_t { unknown = 0, ok = 1, err = 2 };
+enum class alias_code : int32_t {
+  none = 0,
+  started = 1,
+  running = 1,
+  done = 2
+};
 
 struct simple_int {
   int32_t a;
@@ -37,6 +43,17 @@ struct sub_msg {
   int32_t x;
   std::string y;
   bool operator==(const sub_msg&) const = default;
+};
+
+struct proto_parent {
+  status st{};
+  alias_code code{};
+  sub_msg primary{};
+  std::vector<sub_msg> extras{};
+  std::map<std::string, sub_msg> lookup{};
+  std::set<int32_t> tags{};
+  std::array<int32_t, 2> bounds{};
+  std::variant<std::monostate, int32_t, sub_msg> payload{};
 };
 
 struct all_types {
@@ -174,6 +191,18 @@ struct refl::meta_config<pb_test::utf8_and_binary> {
                                                      iguana::pb::bytes),
       refl::field<&pb_test::utf8_and_binary::bin_attr>(iguana::pb::tag<3>,
                                                        iguana::binary));
+};
+
+template <>
+struct refl::enum_config<pb_test::alias_code> {
+  static constexpr std::array entries = {
+      refl::enum_entry<pb_test::alias_code>{pb_test::alias_code::none, "none"},
+      refl::enum_entry<pb_test::alias_code>{pb_test::alias_code::started,
+                                            "started"},
+      refl::enum_entry<pb_test::alias_code>{pb_test::alias_code::running,
+                                            "running"},
+      refl::enum_entry<pb_test::alias_code>{pb_test::alias_code::done, "done"},
+  };
 };
 
 namespace {
@@ -840,4 +869,43 @@ TEST_CASE("pb std::set, std::array<T, N>, and map key constraints") {
   auto dec_fixed_overflow = from_pb<two_fixed_arr>(*w3);
   REQUIRE(!dec_fixed_overflow.has_value());
   CHECK(dec_fixed_overflow.error().code == errc::type_mismatch);
+}
+
+TEST_CASE("pb recursive to_proto with nested messages, enums, aliases, and package") {
+  const std::string full =
+      pb::to_proto<pb_test::proto_parent>("ProtoParent", {.package = "demo.v1"});
+  CHECK(full.find("syntax = \"proto3\";") != std::string::npos);
+  CHECK(full.find("package demo.v1;") != std::string::npos);
+  CHECK(full.find("message ProtoParent {") != std::string::npos);
+  CHECK(full.find("repeated int32 tags = 6;") != std::string::npos);
+  CHECK(full.find("repeated int32 bounds = 7;") != std::string::npos);
+  CHECK(full.find("map<string, sub_msg> lookup = 5;") != std::string::npos);
+  CHECK(full.find("enum status {") != std::string::npos);
+  CHECK(full.find("  unknown = 0;") != std::string::npos);
+  CHECK(full.find("  ok = 1;") != std::string::npos);
+  CHECK(full.find("enum alias_code {") != std::string::npos);
+  CHECK(full.find("  option allow_alias = true;") != std::string::npos);
+  CHECK(full.find("  started = 1;") != std::string::npos);
+  CHECK(full.find("  running = 1;") != std::string::npos);
+
+  // Deduplication: `message sub_msg` is emitted only once even though
+  // referenced by primary, extras, lookup, and payload.
+  const auto first_sub = full.find("message sub_msg {");
+  REQUIRE(first_sub != std::string::npos);
+  CHECK(full.find("message sub_msg {", first_sub + 1) == std::string::npos);
+
+  // Non-recursive mode suppresses nested message and enum definitions.
+  const std::string shallow = pb::to_proto<pb_test::proto_parent>(
+      "ProtoParent", {.package = "demo.v1", .recursive = false});
+  CHECK(shallow.find("package demo.v1;") != std::string::npos);
+  CHECK(shallow.find("message ProtoParent {") != std::string::npos);
+  CHECK(shallow.find("message sub_msg {") == std::string::npos);
+  CHECK(shallow.find("enum status {") == std::string::npos);
+
+  // Self-referential recursive message terminates cleanly and emits once.
+  const std::string tree_proto = pb::to_proto<pb_test::node>("node");
+  const auto first_node = tree_proto.find("message node {");
+  REQUIRE(first_node != std::string::npos);
+  CHECK(tree_proto.find("message node {", first_node + 1) == std::string::npos);
+  CHECK(tree_proto.find("  optional node next = 2;") != std::string::npos);
 }
