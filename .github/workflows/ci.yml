@@ -111,6 +111,8 @@ jobs:
           for std in c++20 c++23; do
             cat <<'EOF' | ${{ matrix.cxx }} -std=${std} -O2 -fno-exceptions -Wall -Wextra -Wpedantic -Werror -Iinclude -Ithird_party/refl/include -x c++ - -o /tmp/iguana_standalone_check
           #include "iguana/iguana.hpp"
+          #include "iguana/pb/wkt.hpp"
+          #include "iguana/pb/delimited.hpp"
 
           #include <array>
           #include <cassert>
@@ -173,6 +175,15 @@ jobs:
               std::filesystem::remove(file_path, fs_ec);
               assert(file_back.has_value() && *file_back == src);
             }
+
+            const iguana::pb::wkt::timestamp ts{1700000000, 123456789};
+            assert(ts.is_valid());
+            auto framed = iguana::pb::to_pb_delimited(ts);
+            assert(framed.has_value());
+            std::string_view framed_sv{*framed};
+            auto ts_back = iguana::pb::from_pb_delimited<iguana::pb::wkt::timestamp>(framed_sv);
+            assert(ts_back.has_value() && ts_back->seconds == ts.seconds && ts_back->nanos == ts.nanos);
+            assert(framed_sv.empty());
             return 0;
           }
           EOF
