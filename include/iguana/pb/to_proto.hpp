@@ -67,7 +67,26 @@ struct proto_emit_state {
 template <typename T, encoding_mode Mode>
 [[nodiscard]] std::string proto_scalar_type() {
   using U = std::remove_cvref_t<T>;
-  if constexpr (std::same_as<U, sint32>) {
+  if constexpr (has_pb_custom_proto_name<U>) {
+    return std::string(
+        static_cast<std::string_view>(custom_codec<U, format>::proto_type_name));
+  }
+  else if constexpr (has_pb_custom<U>) {
+    constexpr wire_type wt = custom_pb_wire_type<U>();
+    if constexpr (wt == wire_type::varint) {
+      return "int64";
+    }
+    else if constexpr (wt == wire_type::fixed32) {
+      return "fixed32";
+    }
+    else if constexpr (wt == wire_type::fixed64) {
+      return "fixed64";
+    }
+    else {
+      return "bytes";
+    }
+  }
+  else if constexpr (std::same_as<U, sint32>) {
     return "sint32";
   }
   else if constexpr (std::same_as<U, sint64>) {
@@ -271,9 +290,9 @@ inline void collect_proto_type(proto_emit_state& st) {
       (collect_proto_type<std::variant_alternative_t<As, U>>(st), ...);
     }(std::make_index_sequence<std::variant_size_v<U>>{});
   }
-  else if constexpr (std::same_as<U, std::monostate> || pb_bytes_type<U> ||
-                     is_pb_wrapper_v<U> || arithmetic_type<U> ||
-                     bool_type<U> || string_like<U>) {
+  else if constexpr (std::same_as<U, std::monostate> || has_pb_custom<U> ||
+                     pb_bytes_type<U> || is_pb_wrapper_v<U> ||
+                     arithmetic_type<U> || bool_type<U> || string_like<U>) {
   }
   else if constexpr (pb_repeated_container<U>) {
     collect_proto_type<typename U::value_type>(st);

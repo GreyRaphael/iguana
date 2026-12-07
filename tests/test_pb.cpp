@@ -56,6 +56,21 @@ struct proto_parent {
   std::variant<std::monostate, int32_t, sub_msg> payload{};
 };
 
+struct uuid16 {
+  std::array<uint8_t, 16> bytes{};
+  bool operator==(const uuid16&) const = default;
+};
+
+struct millis_ts {
+  int64_t ms{};
+  bool operator==(const millis_ts&) const = default;
+};
+
+struct fixed_tag32 {
+  uint32_t raw{};
+  bool operator==(const fixed_tag32&) const = default;
+};
+
 struct all_types {
   int32_t i32{};
   int64_t i64{};
@@ -203,6 +218,94 @@ struct refl::enum_config<pb_test::alias_code> {
                                             "running"},
       refl::enum_entry<pb_test::alias_code>{pb_test::alias_code::done, "done"},
   };
+};
+
+template <>
+struct iguana::custom_codec<pb_test::uuid16, iguana::pb::format> {
+  static constexpr iguana::pb::wire_type wire =
+      iguana::pb::wire_type::length_delimited;
+  static constexpr std::string_view proto_type_name = "bytes";
+
+  static bool is_default(const pb_test::uuid16& v) noexcept {
+    for (uint8_t b : v.bytes) {
+      if (b != 0) return false;
+    }
+    return true;
+  }
+
+  static iguana::expected<void, iguana::error> write(
+      const pb_test::uuid16& v, iguana::codec::byte_sink<std::string>& sink,
+      const iguana::pb::write_options&) {
+    if (v.bytes[0] == 0xFFu && v.bytes[15] == 0xFFu) {
+      return iguana::make_error(iguana::errc::invalid_argument, 0,
+                                "sentinel uuid rejected");
+    }
+    sink.append_bytes(v.bytes.data(), v.bytes.size());
+    return {};
+  }
+
+  static iguana::expected<void, iguana::error> read(
+      pb_test::uuid16& v, iguana::codec::binary_cursor& cur,
+      const iguana::pb::read_options&) {
+    if (cur.remaining() != 16u) {
+      return cur.make_err(iguana::errc::type_mismatch,
+                          "uuid16 requires exactly 16 bytes");
+    }
+    auto sp = cur.read_span(16u);
+    if (!sp) return iguana::unexpected<iguana::error>(sp.error());
+    std::memcpy(v.bytes.data(), sp->data(), 16u);
+    return {};
+  }
+};
+
+template <>
+struct iguana::custom_codec<pb_test::millis_ts, iguana::pb::format> {
+  static constexpr iguana::pb::wire_type wire = iguana::pb::wire_type::varint;
+  static constexpr std::string_view proto_type_name = "int64";
+
+  static bool is_default(const pb_test::millis_ts& v) noexcept {
+    return v.ms == 0;
+  }
+
+  static iguana::expected<void, iguana::error> write(
+      const pb_test::millis_ts& v, iguana::codec::byte_sink<std::string>& sink,
+      const iguana::pb::write_options&) {
+    iguana::pb::detail::encode_varint(
+        iguana::pb::detail::to_varint_u64(v.ms), sink);
+    return {};
+  }
+
+  static iguana::expected<void, iguana::error> read(
+      pb_test::millis_ts& v, iguana::codec::binary_cursor& cur,
+      const iguana::pb::read_options&) {
+    auto r = iguana::pb::detail::decode_varint(cur);
+    if (!r) return iguana::unexpected<iguana::error>(r.error());
+    v.ms = static_cast<int64_t>(*r);
+    return {};
+  }
+};
+
+template <>
+struct iguana::custom_codec<pb_test::fixed_tag32, iguana::pb::format> {
+  static constexpr iguana::pb::wire_type wire = iguana::pb::wire_type::fixed32;
+  static constexpr std::string_view proto_type_name = "fixed32";
+
+  static iguana::expected<void, iguana::error> write(
+      const pb_test::fixed_tag32& v,
+      iguana::codec::byte_sink<std::string>& sink,
+      const iguana::pb::write_options&) {
+    sink.write_le(v.raw);
+    return {};
+  }
+
+  static iguana::expected<void, iguana::error> read(
+      pb_test::fixed_tag32& v, iguana::codec::binary_cursor& cur,
+      const iguana::pb::read_options&) {
+    auto r = cur.read_le<uint32_t>();
+    if (!r) return iguana::unexpected<iguana::error>(r.error());
+    v.raw = *r;
+    return {};
+  }
 };
 
 namespace {
@@ -908,4 +1011,82 @@ TEST_CASE("pb recursive to_proto with nested messages, enums, aliases, and packa
   REQUIRE(first_node != std::string::npos);
   CHECK(tree_proto.find("message node {", first_node + 1) == std::string::npos);
   CHECK(tree_proto.find("  optional node next = 2;") != std::string::npos);
+}
+
+TEST_CASE("pb custom_codec support across wire types and containers") {
+  struct custom_envelope {
+    pb_test::uuid16 id{};
+    pb_test::millis_ts created_at{};
+    pb_test::fixed_tag32 tag{};
+    std::optional<pb_test::uuid16> opt_default_id{};
+    std::vector<pb_test::uuid16> trail{};
+    std::map<std::string, pb_test::millis_ts> checkpoints{};
+    std::variant<std::monostate, pb_test::uuid16, pb_test::millis_ts> ext{};
+    bool operator==(const custom_envelope&) const = default;
+  };
+
+  // Default values with is_default return empty wire for optional omission;
+  // fixed_tag32 has no is_default so it always emits 5 bytes.
+  custom_envelope defaults{};
+  auto def_wire = to_pb(defaults);
+  REQUIRE(def_wire.has_value());
+  CHECK(def_wire->size() == 5u);
+
+  const pb_test::uuid16 u1{{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}};
+  const pb_test::uuid16 u2{{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}};
+  custom_envelope src{
+      u1,
+      pb_test::millis_ts{1700000123456LL},
+      pb_test::fixed_tag32{0x12345678u},
+      pb_test::uuid16{},  // engaged optional even with default zero bytes
+      {u1, u2},
+      {{"t1", pb_test::millis_ts{-50}}, {"t2", pb_test::millis_ts{999}}},
+      u2,
+  };
+
+  auto wire = to_pb(src);
+  REQUIRE(wire.has_value());
+  CHECK(wire->size() == pb_size(src));
+
+  std::array<std::byte, 256> span_buf{};
+  auto span_res = to_pb(src, std::span<std::byte>(span_buf));
+  REQUIRE(span_res.has_value());
+  CHECK(*span_res == wire->size());
+  CHECK(std::string_view(reinterpret_cast<const char*>(span_buf.data()),
+                         *span_res) == *wire);
+
+  auto back = from_pb<custom_envelope>(*wire);
+  REQUIRE(back.has_value());
+  CHECK(*back == src);
+
+  // Error propagation from custom_codec::write
+  custom_envelope bad_src = src;
+  bad_src.id.bytes[0] = 0xFFu;
+  bad_src.id.bytes[15] = 0xFFu;
+  auto bad_w = to_pb(bad_src);
+  REQUIRE(!bad_w.has_value());
+  CHECK(bad_w.error().code == errc::invalid_argument);
+  CHECK(bad_w.error().message == "sentinel uuid rejected");
+
+  // Error propagation from custom_codec::read (bad length & wire type mismatch)
+  struct only_uuid {
+    pb_test::uuid16 id{};
+  };
+  auto short_uuid_wire = bytes_of({0x0A, 0x04, 0x01, 0x02, 0x03, 0x04});
+  auto bad_r = from_pb<only_uuid>(short_uuid_wire);
+  REQUIRE(!bad_r.has_value());
+  CHECK(bad_r.error().code == errc::type_mismatch);
+
+  auto wrong_wt_wire = bytes_of({0x08, 0x01});
+  auto bad_wt = from_pb<only_uuid>(wrong_wt_wire);
+  REQUIRE(!bad_wt.has_value());
+  CHECK(bad_wt.error().code == errc::wire_type_mismatch);
+
+  // to_proto emits custom proto_type_name and does not expand custom structs
+  const std::string schema = pb::to_proto<custom_envelope>("CustomEnvelope");
+  CHECK(schema.find("  bytes id = 1;") != std::string::npos);
+  CHECK(schema.find("  int64 created_at = 2;") != std::string::npos);
+  CHECK(schema.find("  fixed32 tag = 3;") != std::string::npos);
+  CHECK(schema.find("message uuid16") == std::string::npos);
+  CHECK(schema.find("message millis_ts") == std::string::npos);
 }

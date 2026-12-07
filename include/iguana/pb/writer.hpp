@@ -279,18 +279,54 @@ IGUANA_FORCE_INLINE void write_scalar_payload(const T& v,
   return iguana::detail::is_valid_utf8(sv);
 }
 
-IGUANA_FORCE_INLINE void set_measure_err(errc* err_out, errc code) noexcept {
-  if (err_out && *err_out == errc::ok) {
-    *err_out = code;
+struct custom_blob_store {
+  std::vector<std::string>* blobs{nullptr};
+
+  custom_blob_store() noexcept = default;
+  custom_blob_store(const custom_blob_store&) = delete;
+  custom_blob_store& operator=(const custom_blob_store&) = delete;
+
+  ~custom_blob_store() noexcept {
+    if (blobs) [[unlikely]] {
+      delete blobs;
+    }
+  }
+
+  [[nodiscard]] IGUANA_NOINLINE uint32_t push(std::string&& s) {
+    if (!blobs) {
+      blobs = new std::vector<std::string>();
+    }
+    blobs->push_back(std::move(s));
+    return static_cast<uint32_t>(blobs->size());
+  }
+
+  [[nodiscard]] const std::string& get(uint32_t one_based_idx) const noexcept {
+    return (*blobs)[one_based_idx - 1u];
+  }
+};
+
+struct measure_diag {
+  errc code{errc::ok};
+  error custom_err{};
+  custom_blob_store blobs{};
+};
+
+IGUANA_FORCE_INLINE void set_measure_err(measure_diag* diag, errc code) noexcept {
+  if (diag && diag->code == errc::ok) {
+    diag->code = code;
   }
 }
 
-[[nodiscard]] inline unexpected<error> make_measure_error(errc err) noexcept {
-  if (err == errc::invalid_utf8) {
+[[nodiscard]] inline unexpected<error> make_measure_error(
+    const measure_diag& diag) noexcept {
+  if (diag.custom_err.code != errc::ok) {
+    return unexpected<error>(diag.custom_err);
+  }
+  if (diag.code == errc::invalid_utf8) {
     return make_error(errc::invalid_utf8, 0,
                       "invalid UTF-8 in protobuf string field");
   }
-  if (err == errc::buffer_overflow) {
+  if (diag.code == errc::buffer_overflow) {
     return make_error(errc::buffer_overflow, 0,
                       "protobuf message size exceeds 2 GiB limit");
   }
@@ -300,21 +336,68 @@ IGUANA_FORCE_INLINE void set_measure_err(errc* err_out, errc code) noexcept {
 
 template <bool ValidateUtf8 = false, typename T>
 size_t measure_pb_message(const T& msg, small_size_vec& sizes,
-                          errc* err_out = nullptr);
+                          measure_diag* diag = nullptr);
 
 template <typename T, typename SizeVec>
 void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
-                      pb_raw_writer& writer);
+                      pb_raw_writer& writer,
+                      const custom_blob_store* custom_blobs = nullptr);
 
 template <encoding_mode Mode, bool OmitDefault, bool ValidateUtf8 = false,
           typename T>
 size_t measure_pb_field(uint32_t field_no, const T& val,
-                        small_size_vec& sizes, errc* err_out = nullptr) {
+                        small_size_vec& sizes,
+                        measure_diag* diag = nullptr) {
   using U = std::remove_cvref_t<T>;
   constexpr wire_type wt = scalar_wire_type<U, Mode>();
   const size_t tag_sz = varint_size(make_tag(field_no, wt));
 
-  if constexpr (is_packed_eligible<U>()) {
+  if constexpr (has_pb_custom_writer<U>) {
+    if constexpr (OmitDefault && has_pb_custom_is_default<U>) {
+      if (custom_codec<U, format>::is_default(val)) {
+        sizes.push_back(0);
+        return 0;
+      }
+    }
+    const size_t slot = sizes.size();
+    sizes.push_back(0);
+    std::string blob;
+    codec::byte_sink<std::string> sink(blob);
+    write_options custom_opts{ValidateUtf8};
+    auto res = codec::invoke_custom_writer<format>(val, sink, custom_opts);
+    if (!res) [[unlikely]] {
+      if (diag && diag->code == errc::ok) {
+        diag->custom_err = res.error();
+        diag->code = diag->custom_err.code != errc::ok ? diag->custom_err.code
+                                                       : errc::invalid_argument;
+      }
+      return 0;
+    }
+    sink.flush();
+    if constexpr (OmitDefault && !has_pb_custom_is_default<U> &&
+                  wt == wire_type::length_delimited) {
+      if (blob.empty()) {
+        return 0;
+      }
+    }
+    if constexpr (wt == wire_type::length_delimited) {
+      if (blob.size() > max_pb_message_size) [[unlikely]] {
+        set_measure_err(diag, errc::buffer_overflow);
+        return 0;
+      }
+    }
+    const size_t payload_sz = blob.size();
+    if (diag) {
+      sizes[slot] = diag->blobs.push(std::move(blob));
+    }
+    if constexpr (wt == wire_type::length_delimited) {
+      return tag_sz + varint_size(payload_sz) + payload_sz;
+    }
+    else {
+      return tag_sz + payload_sz;
+    }
+  }
+  else if constexpr (is_packed_eligible<U>()) {
     if constexpr (OmitDefault) {
       if (is_pb_zero(val)) {
         return 0;
@@ -331,12 +414,12 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
     }
     if constexpr (ValidateUtf8 && Mode != encoding_mode::bytes) {
       if (!check_pb_write_utf8_cold(sv)) [[unlikely]] {
-        set_measure_err(err_out, errc::invalid_utf8);
+        set_measure_err(diag, errc::invalid_utf8);
         return 0;
       }
     }
     if (sv.size() > max_pb_message_size) [[unlikely]] {
-      set_measure_err(err_out, errc::buffer_overflow);
+      set_measure_err(diag, errc::buffer_overflow);
       return 0;
     }
     return tag_sz + varint_size(sv.size()) + sv.size();
@@ -349,7 +432,7 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       }
     }
     if (len > max_pb_message_size) [[unlikely]] {
-      set_measure_err(err_out, errc::buffer_overflow);
+      set_measure_err(diag, errc::buffer_overflow);
       return 0;
     }
     return tag_sz + varint_size(len) + len;
@@ -359,7 +442,7 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       return 0;
     }
     return measure_pb_field<Mode, false, ValidateUtf8>(field_no, *val, sizes,
-                                                       err_out);
+                                                       diag);
   }
   else if constexpr (pb_repeated_container<U>) {
     using elem_t = typename U::value_type;
@@ -376,7 +459,7 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       if constexpr (fixed_sz > 0 && std::ranges::sized_range<U>) {
         const size_t elem_cnt = std::ranges::size(val);
         if (elem_cnt > max_pb_message_size / fixed_sz) [[unlikely]] {
-          set_measure_err(err_out, errc::buffer_overflow);
+          set_measure_err(diag, errc::buffer_overflow);
           return 0;
         }
         const size_t payload_sz = elem_cnt * fixed_sz;
@@ -390,7 +473,7 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
           payload_sz += scalar_byte_size<Mode>(elem);
         }
         if (payload_sz > max_pb_message_size) [[unlikely]] {
-          set_measure_err(err_out, errc::buffer_overflow);
+          set_measure_err(diag, errc::buffer_overflow);
           return 0;
         }
         sizes[slot] = static_cast<uint32_t>(payload_sz);
@@ -401,10 +484,10 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       size_t total = 0;
       for (const auto& elem : val) {
         total += measure_pb_field<Mode, false, ValidateUtf8>(field_no, elem,
-                                                             sizes, err_out);
+                                                             sizes, diag);
       }
       if (total > max_pb_message_size) [[unlikely]] {
-        set_measure_err(err_out, errc::buffer_overflow);
+        set_measure_err(diag, errc::buffer_overflow);
         return 0;
       }
       return total;
@@ -419,17 +502,17 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
       sizes.push_back(0);
       const size_t entry_sz =
           measure_pb_field<encoding_mode::normal, false, ValidateUtf8>(
-              1, k, sizes, err_out) +
-          measure_pb_field<Mode, false, ValidateUtf8>(2, v, sizes, err_out);
+              1, k, sizes, diag) +
+          measure_pb_field<Mode, false, ValidateUtf8>(2, v, sizes, diag);
       if (entry_sz > max_pb_message_size) [[unlikely]] {
-        set_measure_err(err_out, errc::buffer_overflow);
+        set_measure_err(diag, errc::buffer_overflow);
         return 0;
       }
       sizes[slot] = static_cast<uint32_t>(entry_sz);
       total += tag_sz + varint_size(entry_sz) + entry_sz;
     }
     if (total > max_pb_message_size) [[unlikely]] {
-      set_measure_err(err_out, errc::buffer_overflow);
+      set_measure_err(diag, errc::buffer_overflow);
       return 0;
     }
     return total;
@@ -437,9 +520,9 @@ size_t measure_pb_field(uint32_t field_no, const T& val,
   else if constexpr (refl::reflectable<U>) {
     const size_t slot = sizes.size();
     sizes.push_back(0);
-    const size_t sub_sz = measure_pb_message<ValidateUtf8>(val, sizes, err_out);
+    const size_t sub_sz = measure_pb_message<ValidateUtf8>(val, sizes, diag);
     if (sub_sz > max_pb_message_size) [[unlikely]] {
-      set_measure_err(err_out, errc::buffer_overflow);
+      set_measure_err(diag, errc::buffer_overflow);
       return 0;
     }
     if (sub_sz == 0) {
@@ -478,11 +561,24 @@ IGUANA_FORCE_INLINE void write_pb_field_tag(uint32_t field_no, wire_type wt,
 template <encoding_mode Mode, bool OmitDefault, uint32_t StaticTag = 0,
           typename T, typename SizeVec>
 void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
-                    size_t& size_idx, pb_raw_writer& writer) {
+                    size_t& size_idx, pb_raw_writer& writer,
+                    const custom_blob_store* custom_blobs = nullptr) {
   using U = std::remove_cvref_t<T>;
   constexpr wire_type wt = scalar_wire_type<U, Mode>();
 
-  if constexpr (is_packed_eligible<U>()) {
+  if constexpr (has_pb_custom_writer<U>) {
+    const uint32_t blob_idx = sizes[size_idx++];
+    if (blob_idx == 0) {
+      return;
+    }
+    const std::string& blob = custom_blobs->get(blob_idx);
+    write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(field_no, wt, writer);
+    if constexpr (wt == wire_type::length_delimited) {
+      writer.write_varint(blob.size());
+    }
+    writer.append_bytes(blob);
+  }
+  else if constexpr (is_packed_eligible<U>()) {
     if constexpr (OmitDefault) {
       if (is_pb_zero(val)) {
         return;
@@ -522,7 +618,7 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
       return;
     }
     write_pb_field<Mode, false, StaticTag>(field_no, *val, sizes, size_idx,
-                                           writer);
+                                           writer, custom_blobs);
   }
   else if constexpr (pb_repeated_container<U>) {
     using elem_t = typename U::value_type;
@@ -571,7 +667,7 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
                 ? StaticTag
                 : 0u;
         write_pb_field<Mode, false, elem_tag>(field_no, elem, sizes, size_idx,
-                                              writer);
+                                              writer, custom_blobs);
       }
     }
   }
@@ -586,9 +682,10 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
       write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
           field_no, wire_type::length_delimited, writer);
       writer.write_varint(entry_sz);
-      write_pb_field<encoding_mode::normal, false, k_tag>(1, k, sizes, size_idx,
-                                                          writer);
-      write_pb_field<Mode, false, v_tag>(2, v, sizes, size_idx, writer);
+      write_pb_field<encoding_mode::normal, false, k_tag>(
+          1, k, sizes, size_idx, writer, custom_blobs);
+      write_pb_field<Mode, false, v_tag>(2, v, sizes, size_idx, writer,
+                                         custom_blobs);
     }
   }
   else if constexpr (refl::reflectable<U>) {
@@ -604,7 +701,7 @@ void write_pb_field(uint32_t field_no, const T& val, const SizeVec& sizes,
     write_pb_field_tag<Mode, OmitDefault, StaticTag, T>(
         field_no, wire_type::length_delimited, writer);
     writer.write_varint(sub_sz);
-    write_pb_message(val, sizes, size_idx, writer);
+    write_pb_message(val, sizes, size_idx, writer, custom_blobs);
   }
 }
 
@@ -617,7 +714,8 @@ consteval auto make_oneof_fn_table() noexcept {
 }
 
 template <bool ValidateUtf8, typename T>
-size_t measure_pb_message(const T& msg, small_size_vec& sizes, errc* err_out) {
+size_t measure_pb_message(const T& msg, small_size_vec& sizes,
+                          measure_diag* diag) {
   using U = std::remove_cvref_t<T>;
   using Meta = pb_meta<U>;
   size_t total = 0;
@@ -629,7 +727,7 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes, errc* err_out) {
       constexpr encoding_mode mode = Meta::template mode_for<I>();
       if constexpr (variant_type<FT>) {
         if (field.valueless_by_exception()) [[unlikely]] {
-          set_measure_err(err_out, errc::invalid_argument);
+          set_measure_err(diag, errc::invalid_argument);
           return;
         }
         const size_t active = field.index();
@@ -639,7 +737,7 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes, errc* err_out) {
               using AltT = std::remove_cvref_t<decltype(alt)>;
               if constexpr (!std::same_as<AltT, std::monostate>) {
                 total += measure_pb_field<mode, false, ValidateUtf8>(
-                    fn_table[active], alt, sizes, err_out);
+                    fn_table[active], alt, sizes, diag);
               }
             },
             field);
@@ -647,7 +745,7 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes, errc* err_out) {
       else {
         constexpr uint32_t fn = Meta::field_number_for(I, 0);
         total += measure_pb_field<mode, true, ValidateUtf8>(fn, field, sizes,
-                                                            err_out);
+                                                            diag);
       }
     }
   });
@@ -656,7 +754,7 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes, errc* err_out) {
     total += refl::meta<U>::template get<*Meta::unknown_fields_index>(msg).size();
   }
   if (total > max_pb_message_size) [[unlikely]] {
-    set_measure_err(err_out, errc::buffer_overflow);
+    set_measure_err(diag, errc::buffer_overflow);
     return 0;
   }
   return total;
@@ -664,7 +762,8 @@ size_t measure_pb_message(const T& msg, small_size_vec& sizes, errc* err_out) {
 
 template <typename T, typename SizeVec>
 void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
-                      pb_raw_writer& writer) {
+                      pb_raw_writer& writer,
+                      const custom_blob_store* custom_blobs) {
   using U = std::remove_cvref_t<T>;
   using Meta = pb_meta<U>;
 
@@ -682,7 +781,8 @@ void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
                 using AltT = std::remove_cvref_t<decltype(alt)>;
                 if constexpr (!std::same_as<AltT, std::monostate>) {
                   write_pb_field<mode, false, 0>(fn_table[active], alt, sizes,
-                                                 size_idx, writer);
+                                                 size_idx, writer,
+                                                 custom_blobs);
                 }
               },
               field);
@@ -693,7 +793,7 @@ void write_pb_message(const T& msg, const SizeVec& sizes, size_t& size_idx,
         constexpr uint32_t static_tag =
             make_tag(fn, scalar_wire_type<FT, mode>());
         write_pb_field<mode, true, static_tag>(fn, field, sizes, size_idx,
-                                               writer);
+                                               writer, custom_blobs);
       }
     }
   });
@@ -720,7 +820,10 @@ template <typename T>
 template <typename T>
 [[nodiscard]] consteval size_t flat_scalar_field_max_bytes() noexcept {
   using U = std::remove_cvref_t<T>;
-  if constexpr (bool_type<U>) {
+  if constexpr (has_pb_custom<U>) {
+    return 0;
+  }
+  else if constexpr (bool_type<U>) {
     return 1;
   }
   else if constexpr (std::same_as<U, fixed32> || std::same_as<U, sfixed32> ||
@@ -795,11 +898,10 @@ template <typename T>
     }
   }
   small_size_vec sizes;
-  errc measure_err = errc::ok;
-  const size_t total =
-      measure_pb_message<false>(value, sizes, &measure_err);
-  if (measure_err != errc::ok) [[unlikely]] {
-    return make_measure_error(measure_err);
+  measure_diag diag{};
+  const size_t total = measure_pb_message<false>(value, sizes, &diag);
+  if (diag.code != errc::ok) [[unlikely]] {
+    return make_measure_error(diag);
   }
   if (total > dst.size()) [[unlikely]] {
     return make_error(errc::buffer_overflow, 0,
@@ -808,7 +910,8 @@ template <typename T>
   if (total > 0) {
     pb_raw_writer writer(reinterpret_cast<uint8_t*>(dst.data()));
     size_t size_idx = 0;
-    write_pb_message(value, sizes, size_idx, writer);
+    write_pb_message(value, sizes, size_idx, writer,
+                     diag.blobs.blobs ? &diag.blobs : nullptr);
   }
   return total;
 }
@@ -856,16 +959,18 @@ template <typename T, typename Buffer>
   }
 
   small_size_vec sizes;
-  errc measure_err = errc::ok;
+  measure_diag diag{};
   const size_t total = opts.validate_utf8
-                           ? measure_pb_message<true>(value, sizes, &measure_err)
-                           : measure_pb_message<false>(value, sizes, &measure_err);
-  if (measure_err != errc::ok) [[unlikely]] {
-    return make_measure_error(measure_err);
+                           ? measure_pb_message<true>(value, sizes, &diag)
+                           : measure_pb_message<false>(value, sizes, &diag);
+  if (diag.code != errc::ok) [[unlikely]] {
+    return make_measure_error(diag);
   }
   if (total == 0) {
     return {};
   }
+  const custom_blob_store* custom_blobs =
+      diag.blobs.blobs ? &diag.blobs : nullptr;
   if constexpr (std::same_as<Buffer, std::string>) {
     const size_t old_size = out.size();
 #if defined(__cpp_lib_string_resize_and_overwrite) && \
@@ -874,7 +979,7 @@ template <typename T, typename Buffer>
         old_size + total, [&](char* buf, size_t) noexcept {
           pb_raw_writer writer(reinterpret_cast<uint8_t*>(buf + old_size));
           size_t size_idx = 0;
-          write_pb_message(value, sizes, size_idx, writer);
+          write_pb_message(value, sizes, size_idx, writer, custom_blobs);
           return old_size + total;
         });
 #else
@@ -882,14 +987,14 @@ template <typename T, typename Buffer>
       uint8_t stack_buf[512];
       pb_raw_writer writer(stack_buf);
       size_t size_idx = 0;
-      write_pb_message(value, sizes, size_idx, writer);
+      write_pb_message(value, sizes, size_idx, writer, custom_blobs);
       out.append(reinterpret_cast<const char*>(stack_buf), total);
     }
     else {
       out.resize(old_size + total);
       pb_raw_writer writer(reinterpret_cast<uint8_t*>(out.data() + old_size));
       size_t size_idx = 0;
-      write_pb_message(value, sizes, size_idx, writer);
+      write_pb_message(value, sizes, size_idx, writer, custom_blobs);
     }
 #endif
   }
@@ -902,13 +1007,13 @@ template <typename T, typename Buffer>
     out.resize(old_size + total);
     pb_raw_writer writer(reinterpret_cast<uint8_t*>(out.data() + old_size));
     size_t size_idx = 0;
-    write_pb_message(value, sizes, size_idx, writer);
+    write_pb_message(value, sizes, size_idx, writer, custom_blobs);
   }
   else {
     std::vector<uint8_t> tmp(total);
     pb_raw_writer writer(tmp.data());
     size_t size_idx = 0;
-    write_pb_message(value, sizes, size_idx, writer);
+    write_pb_message(value, sizes, size_idx, writer, custom_blobs);
     codec::byte_sink<Buffer> sink(out);
     sink.append_bytes(tmp.data(), total);
     sink.flush();

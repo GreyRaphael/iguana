@@ -14,6 +14,9 @@
 #include <utility>
 #include <variant>
 
+#include "iguana/codec/codec.hpp"
+#include "iguana/codec/cursor.hpp"
+#include "iguana/codec/sink.hpp"
 #include "iguana/core/attrs.hpp"
 #include "iguana/core/concepts.hpp"
 #include "iguana/pb/wire.hpp"
@@ -251,12 +254,64 @@ template <typename T>
   }
 }
 
+template <typename T>
+concept has_pb_custom_writer =
+    codec::has_custom_writer<std::remove_cvref_t<T>, format,
+                             codec::byte_sink<std::string>, write_options>;
+
+template <typename T>
+concept has_pb_custom_reader =
+    codec::has_custom_reader<std::remove_cvref_t<T>, format,
+                             codec::binary_cursor, read_options>;
+
+template <typename T>
+concept has_pb_custom = has_pb_custom_writer<T> || has_pb_custom_reader<T>;
+
+template <typename T>
+concept has_pb_custom_wire = requires {
+  { custom_codec<std::remove_cvref_t<T>, format>::wire }
+      -> std::convertible_to<wire_type>;
+};
+
+template <typename T>
+concept has_pb_custom_is_default = requires(const std::remove_cvref_t<T>& v) {
+  { custom_codec<std::remove_cvref_t<T>, format>::is_default(v) }
+      -> std::same_as<bool>;
+};
+
+template <typename T>
+concept has_pb_custom_proto_name = requires {
+  { custom_codec<std::remove_cvref_t<T>, format>::proto_type_name }
+      -> std::convertible_to<std::string_view>;
+};
+
+template <typename T>
+[[nodiscard]] consteval wire_type custom_pb_wire_type() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (has_pb_custom_wire<U>) {
+    constexpr wire_type wt =
+        static_cast<wire_type>(custom_codec<U, format>::wire);
+    static_assert(wt == wire_type::varint || wt == wire_type::fixed64 ||
+                      wt == wire_type::length_delimited ||
+                      wt == wire_type::fixed32,
+                  "custom_codec<T, pb::format>::wire must be varint, fixed32, "
+                  "fixed64, or length_delimited");
+    return wt;
+  }
+  else {
+    return wire_type::length_delimited;
+  }
+}
+
 enum class encoding_mode : uint8_t { normal = 0, zigzag = 1, fixed = 2, bytes = 3 };
 
 template <typename ScalarT, encoding_mode Mode>
 [[nodiscard]] consteval wire_type scalar_wire_type() noexcept {
   using U = std::remove_cvref_t<ScalarT>;
-  if constexpr (is_zigzag_wrapper_v<U> || Mode == encoding_mode::zigzag) {
+  if constexpr (has_pb_custom<U>) {
+    return custom_pb_wire_type<U>();
+  }
+  else if constexpr (is_zigzag_wrapper_v<U> || Mode == encoding_mode::zigzag) {
     return wire_type::varint;
   }
   else if constexpr (std::same_as<U, fixed32> || std::same_as<U, sfixed32> ||
@@ -298,9 +353,14 @@ template <typename ScalarT, encoding_mode Mode>
 template <typename T>
 [[nodiscard]] constexpr bool is_packed_eligible() noexcept {
   using U = std::remove_cvref_t<T>;
-  return arithmetic_type<U> || bool_type<U> ||
-         (enum_type<U> && !std::same_as<U, std::byte>) ||
-         is_pb_wrapper_v<U>;
+  if constexpr (has_pb_custom<U>) {
+    return false;
+  }
+  else {
+    return arithmetic_type<U> || bool_type<U> ||
+           (enum_type<U> && !std::same_as<U, std::byte>) ||
+           is_pb_wrapper_v<U>;
+  }
 }
 
 struct pb_entry_desc {

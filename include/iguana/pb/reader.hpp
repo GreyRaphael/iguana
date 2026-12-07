@@ -365,7 +365,31 @@ template <encoding_mode Mode, bool ValidateUtf8, typename T>
     const read_options& opts, uint32_t depth) {
   using U = std::remove_cvref_t<T>;
 
-  if constexpr (is_packed_eligible<U>()) {
+  if constexpr (has_pb_custom_reader<U>) {
+    constexpr wire_type expected_wt = custom_pb_wire_type<U>();
+    if (wt != expected_wt) [[unlikely]] {
+      return cur.make_err(errc::wire_type_mismatch,
+                          "wire type mismatch for custom protobuf field");
+    }
+    if constexpr (expected_wt == wire_type::length_delimited) {
+      const std::byte* p = cur.cur();
+      const std::byte* err_pos = p;
+      size_t len = 0;
+      errc err{};
+      if (!try_decode_length(p, cur.end(), len, err, err_pos)) [[unlikely]] {
+        cur.restore(p);
+        return make_error(err, static_cast<size_t>(err_pos - cur.begin()),
+                          "invalid custom protobuf field length");
+      }
+      codec::binary_cursor sub(cur.begin(), p, p + len);
+      cur.restore(p + len);
+      return codec::invoke_custom_reader<format>(val, sub, opts);
+    }
+    else {
+      return codec::invoke_custom_reader<format>(val, cur, opts);
+    }
+  }
+  else if constexpr (is_packed_eligible<U>()) {
     if (wt != scalar_wire_type<U, Mode>()) [[unlikely]] {
       return cur.make_err(errc::wire_type_mismatch,
                           "wire type mismatch for scalar field");
