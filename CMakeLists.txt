@@ -72,6 +72,9 @@ if(IGUANA_BUILD_EXAMPLES)
 
     add_executable(export_proto examples/export_proto.cpp)
     iguana_configure_target(export_proto)
+
+    add_executable(pb_wkt_delimited examples/pb_wkt_delimited.cpp)
+    iguana_configure_target(pb_wkt_delimited)
 endif()
 
 if(IGUANA_BUILD_BENCHMARKS)

@@ -117,6 +117,6 @@ struct iguana::custom_codec<std::chrono::milliseconds, iguana::string::format> {
 2. **容器与 Map 键规则**：完整支持 `std::set` / `std::unordered_set` / 非字节 `std::array<T, N>`（标量 packed 写出，兼容 unpacked 读取）；`map` 键遵循 proto3 规范，仅允许整数（含 `pb::sint*` / `pb::fixed*`）、`bool` 与字符串类型（浮点、枚举、`bytes` 与结构体键在编译期拒绝）。
 3. **`pb::to_proto` 单根与多根递归导出**：默认 `recursive = true`，同时支持 `pb::to_proto<T>(name, opts)`、`pb::to_proto<T>(opts)` 与多根重载 `pb::to_proto<T1, T2, ...>(opts)`（及无参默认重载），多个根消息共享去重表并递归导出嵌套 `message`、枚举（支持 `refl::enum_config` 别名自动生成 `option allow_alias = true;`）与 `package`（通过 `pb::proto_options` 配置）；完整协议导出示例见 [examples/export_proto.cpp](../examples/export_proto.cpp)（将 [examples/protocols.h](../examples/protocols.h) 导出为 `examples/protocols.proto`）。
 4. **`custom_codec<T, iguana::pb::format>` 自定义扩展**：支持自定义 `wire` 类型（默认 `wire_type::length_delimited`，可选 `varint`/`fixed32`/`fixed64`）、可选 `is_default(v)` 零值省略以及 `proto_type_name` 导出名。
-5. **可选独立扩展头文件（opt-in）**：
+5. **可选独立扩展头文件（opt-in）**：完整用法与示例见 [docs/pb-wkt-delimited.md](pb-wkt-delimited.md) 与 [examples/pb_wkt_delimited.cpp](../examples/pb_wkt_delimited.cpp)：
    - `iguana/pb/wkt.hpp`：提供 `iguana::pb::wkt` 命名空间下的 `empty`、`timestamp`、`duration`、`any`、`field_mask` 与 9 种 `*Value` 包装类型（含 `std::chrono` 互转、`is_valid()` 校验与 `any::pack`/`unpack`）。
    - `iguana/pb/delimited.hpp`：提供无异常、防超大帧头 OOM 的长度前缀帧接口 `to_pb_delimited` / `from_pb_delimited` 与 `std::istream`/`std::ostream` 流式帧接口 `write_pb_delimited` / `read_pb_delimited`。
