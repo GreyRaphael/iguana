@@ -83,7 +83,7 @@ int main() {
 | CBOR (RFC 8949) | `iguana/cbor.hpp` | `iguana::cbor` | `test_cbor` |
 | String | `iguana/string.hpp` | `iguana::string` | `test_string` |
 
-基础、反射与文件测试：`test_core`、`test_reflect`、`test_file`；Protobuf 可选扩展头文件见 `iguana/pb/wkt.hpp`（Well-Known Types）与 `iguana/pb/delimited.hpp`（length-delimited 流式帧）。
+基础、反射与文件测试：`test_core`、`test_reflect`、`test_file`；Protobuf 支持单/多根递归去重导出（`iguana::pb::to_proto<T1, T2, ...>()`），可选扩展头文件见 `iguana/pb/wkt.hpp`（Well-Known Types）与 `iguana/pb/delimited.hpp`（length-delimited 流式帧）。
 
 ### 文件直接读写接口（C++20）
 
@@ -104,6 +104,7 @@ cmake -B build -G Ninja
 cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/basic_usage
+./build/export_proto
 ```
 
 开启 AddressSanitizer 与 UndefinedBehaviorSanitizer：
