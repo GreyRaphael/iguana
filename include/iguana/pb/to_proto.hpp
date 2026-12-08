@@ -273,6 +273,31 @@ inline void emit_proto_enum(proto_emit_state& st) {
   st.defs.append("}\n");
 }
 
+inline void append_proto_header(std::string& out, const proto_options& opts) {
+  out.append("syntax = \"proto3\";\n");
+  if (!opts.package.empty()) {
+    out.append("\npackage ");
+    out.append(opts.package);
+    out.append(";\n");
+  }
+}
+
+template <typename U>
+inline void append_proto_message(std::string& out,
+                                 std::string_view message_name = {}) {
+  using Meta = pb_meta<U>;
+  out.append("\nmessage ");
+  if (message_name.empty()) {
+    out.append(refl::meta<U>::struct_name());
+  }
+  else {
+    out.append(message_name);
+  }
+  out.append(" {\n");
+  append_proto_fields<U>(out, std::make_index_sequence<Meta::refl_count>{});
+  out.append("}\n");
+}
+
 template <typename U>
 inline void collect_proto_message_deps(proto_emit_state& st);
 
@@ -315,12 +340,7 @@ inline void collect_proto_type(proto_emit_state& st) {
     if (!st.mark_visited(proto_type_token<U>())) {
       return;
     }
-    using Meta = pb_meta<U>;
-    st.defs.append("\nmessage ");
-    st.defs.append(refl::meta<U>::struct_name());
-    st.defs.append(" {\n");
-    append_proto_fields<U>(st.defs, std::make_index_sequence<Meta::refl_count>{});
-    st.defs.append("}\n");
+    append_proto_message<U>(st.defs);
     collect_proto_message_deps<U>(st);
   }
 }
@@ -345,44 +365,54 @@ inline void collect_proto_message_deps(proto_emit_state& st) {
       st, std::make_index_sequence<pb_meta<U>::refl_count>{});
 }
 
+template <typename T>
+inline void emit_proto_root(std::string& out, proto_emit_state& st,
+                            std::string_view message_name = {}) {
+  using U = std::remove_cvref_t<T>;
+  if (st.mark_visited(proto_type_token<U>())) {
+    append_proto_message<U>(out, message_name);
+  }
+}
+
 }  // namespace detail
 
 template <typename T>
   requires refl::reflectable<T>
 [[nodiscard]] inline std::string to_proto(std::string_view message_name = {},
                                           const proto_options& opts = {}) {
-  using U = std::remove_cvref_t<T>;
-  using Meta = detail::pb_meta<U>;
-
-  std::string out = "syntax = \"proto3\";\n";
-  if (!opts.package.empty()) {
-    out.append("\npackage ");
-    out.append(opts.package);
-    out.append(";\n");
-  }
+  std::string out;
+  detail::append_proto_header(out, opts);
 
   detail::proto_emit_state st;
-  (void)st.mark_visited(detail::proto_type_token<U>());
-
-  out.append("\nmessage ");
-  if (message_name.empty()) {
-    out.append(refl::meta<U>::struct_name());
-  }
-  else {
-    out.append(message_name);
-  }
-  out.append(" {\n");
-
-  detail::append_proto_fields<U>(
-      out, std::make_index_sequence<Meta::refl_count>{});
-
-  out.append("}\n");
+  detail::emit_proto_root<T>(out, st, message_name);
 
   if (opts.recursive) {
-    detail::collect_proto_message_deps<U>(st);
+    detail::collect_proto_message_deps<std::remove_cvref_t<T>>(st);
     out.append(st.defs);
   }
   return out;
+}
+
+template <typename... Ts>
+  requires(sizeof...(Ts) >= 1 && (refl::reflectable<Ts> && ...))
+[[nodiscard]] inline std::string to_proto(const proto_options& opts) {
+  std::string out;
+  detail::append_proto_header(out, opts);
+
+  detail::proto_emit_state st;
+  (detail::emit_proto_root<Ts>(out, st), ...);
+
+  if (opts.recursive) {
+    (detail::collect_proto_message_deps<std::remove_cvref_t<Ts>>(st), ...);
+    out.append(st.defs);
+  }
+  return out;
+}
+
+template <typename... Ts>
+  requires(sizeof...(Ts) >= 2 && (refl::reflectable<Ts> && ...))
+[[nodiscard]] inline std::string to_proto() {
+  return to_proto<Ts...>(proto_options{});
 }
 
 }  // namespace iguana::pb

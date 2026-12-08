@@ -69,6 +69,9 @@ endif()
 if(IGUANA_BUILD_EXAMPLES)
     add_executable(basic_usage examples/basic_usage.cpp)
     iguana_configure_target(basic_usage)
+
+    add_executable(export_proto examples/export_proto.cpp)
+    iguana_configure_target(export_proto)
 endif()
 
 if(IGUANA_BUILD_BENCHMARKS)

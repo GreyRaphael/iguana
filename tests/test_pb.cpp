@@ -1011,6 +1011,34 @@ TEST_CASE("pb recursive to_proto with nested messages, enums, aliases, and packa
   REQUIRE(first_node != std::string::npos);
   CHECK(tree_proto.find("message node {", first_node + 1) == std::string::npos);
   CHECK(tree_proto.find("  optional node next = 2;") != std::string::npos);
+
+  // Single-root options, multi-root default, and multi-root options overloads.
+  const std::string single_opts =
+      pb::to_proto<pb_test::sub_msg>({.package = "demo.v1"});
+  CHECK(single_opts.find("package demo.v1;") != std::string::npos);
+  CHECK(single_opts.find("message sub_msg {") != std::string::npos);
+
+  const std::string multi_default =
+      pb::to_proto<pb_test::proto_parent, pb_test::sub_msg>();
+  CHECK(multi_default.find("syntax = \"proto3\";") != std::string::npos);
+  CHECK(multi_default.find("package ") == std::string::npos);
+  CHECK(multi_default.find("message proto_parent {") != std::string::npos);
+  CHECK(multi_default.find("message sub_msg {") != std::string::npos);
+
+  const std::string bundle = pb::to_proto<
+      pb_test::proto_parent, pb_test::sub_msg, pb_test::proto_parent>(
+      {.package = "demo.v1"});
+  CHECK(bundle.find("syntax = \"proto3\";") != std::string::npos);
+  CHECK(bundle.find("package demo.v1;") != std::string::npos);
+  auto check_once = [&](std::string_view needle) {
+    const auto first = bundle.find(needle);
+    REQUIRE(first != std::string::npos);
+    CHECK(bundle.find(needle, first + 1) == std::string::npos);
+  };
+  check_once("message proto_parent {");
+  check_once("message sub_msg {");
+  check_once("enum status {");
+  check_once("enum alias_code {");
 }
 
 TEST_CASE("pb custom_codec support across wire types and containers") {
